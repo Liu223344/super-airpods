@@ -795,6 +795,77 @@ fn idle_glyph() -> tray_glyph::Glyph {
     }
 }
 
+fn create_tray(app: AppHandle<State>) -> Option<Tray> {
+    let icon = tray_glyph::icon(idle_glyph());
+    let tray = Tray::new(TraySpec::new(APP_ID, "wair-pods", icon).tooltip("wair-pods").menu(tray_menu()), move |event| match event {
+        TrayEvent::Activate { .. } => popup::toggle(),
+        TrayEvent::Menu(id) => match id.as_str() {
+            "open" => app.open(),
+            "startup" => {
+                let on = !wair_win::startup::is_enabled();
+                if let Err(e) = wair_win::startup::set_enabled(on) {
+                    log::warn!("startup {on}: {e}");
+                }
+                refresh_tray();
+                command(|c| c.mark());
+            }
+            "quit" => {
+                command(|c| c.stop());
+                app.quit();
+            }
+            other => {
+                if let Some((_, _, demo)) = DEMOS.iter().find(|(d, _, _)| *d == other) {
+                    show_demo(*demo);
+                }
+            }
+        },
+        _ => {}
+    });
+    if let Err(e) = &tray {
+        log::warn!("tray icon not created: {e:?}");
+    }
+    tray.ok()
+}
+
+fn start_tray(app: AppHandle<State>) {
+    let slot = TRAY.get_or_init(|| Mutex::new(None));
+    let initial = create_tray(app.clone());
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = initial;
+    show_tray_look();
+    // Rune handles TaskbarCreated. Give it a chance to re-register before
+    // replacing a lost native window. A collapsed overflow icon is still registered.
+    let watcher = std::thread::Builder::new().name("tray-recovery".into()).spawn(move || {
+        let mut pending = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let old = {
+                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(tray) = guard.as_ref() {
+                    if tray.host_shown() != Some(false) {
+                        pending = false;
+                        continue;
+                    }
+                    if !pending {
+                        pending = true;
+                        let want = TRAY_WANT.lock().unwrap_or_else(|e| e.into_inner());
+                        tray.set_tooltip(want.as_ref().map_or("wair-pods", |(_, tip)| tip.as_str()));
+                        continue;
+                    }
+                }
+                guard.take()
+            };
+            // Dropping a Tray joins its message thread, whose callbacks may use the slot.
+            drop(old);
+            pending = false;
+            let next = create_tray(app.clone());
+            *TRAY_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            show_tray_look();
+        }
+    });
+    if let Err(e) = watcher { log::warn!("tray recovery unavailable: {e}"); }
+}
+
 /// The battery in the tray follows each snapshot.
 fn tray_follow(snap: &backend::Snapshot) {
     let look = tray_glyph::for_snapshot(snap, wair_win::theme::taskbar_uses_light());
@@ -813,6 +884,7 @@ fn show_tray_look() {
         && let Err(e) = tray.set_icon(tray_glyph::icon(want.0))
     {
         log::warn!("tray icon not updated: {e:?}");
+        return;
     }
     if shown.as_ref().map(|s| &s.1) != Some(&want.1) {
         tray.set_tooltip(want.1.clone());
@@ -823,7 +895,6 @@ fn show_tray_look() {
 fn show_demo(demo: Demo) {
     if let Some(h) = popup::HANDLE.get() {
         h.update(move |s, tx| popup::start(s, demo, tx));
-        h.fade_in(Duration::from_millis(180));
     }
 }
 
@@ -994,45 +1065,19 @@ fn main() {
     } else {
         i18n::init(&lang_arg().unwrap_or_else(|| "system".into()));
     }
+    // A windowless startup must not depend on the first window's ready callback.
+    if !headless && !demo {
+        start_tray(handle.clone());
+    }
+    let mut initialized = false;
     app.on_ready(move |_| {
-        if TRAY.get().is_some() {
-            return;
-        }
-        let icon = tray_glyph::icon(idle_glyph());
-        let app = handle.clone();
-        let hotkey_main = handle.clone();
-        let tray = Tray::new(TraySpec::new(APP_ID, "wair-pods", icon).tooltip("wair-pods").menu(tray_menu()), move |event| match event {
-            TrayEvent::Activate { .. } => popup::toggle(),
-            TrayEvent::Menu(id) => match id.as_str() {
-                "open" => app.open(),
-                "startup" => {
-                    let on = !wair_win::startup::is_enabled();
-                    if let Err(e) = wair_win::startup::set_enabled(on) {
-                        log::warn!("startup {on}: {e}");
-                    }
-                    refresh_tray();
-                    command(|c| c.mark());
-                }
-                "quit" => {
-                    command(|c| c.stop());
-                    app.quit();
-                }
-                other => {
-                    if let Some((_, _, demo)) = DEMOS.iter().find(|(d, _, _)| *d == other) {
-                        show_demo(*demo);
-                    }
-                }
-            },
-            _ => {}
-        });
-        if let Err(e) = &tray {
-            log::warn!("tray icon not created: {e:?}");
-        }
-        TRAY.set(Mutex::new(tray.ok())).ok();
-        if demo {
+        if initialized { return; }
+        initialized = true;
+        if demo && !headless {
+            start_tray(handle.clone());
             tray_follow(&demo_state().snap);
         }
-        show_tray_look();
+        let hotkey_main = handle.clone();
         let hotkeys = backend::get().map(|c| c.profile().lock().settings.hotkeys.clone()).unwrap_or_default();
         hotkeys::apply(&hotkey_main, &hotkeys);
         // WAIR_DEMO=demo-nearby (a tray item's id) starts that popup flow at launch.
