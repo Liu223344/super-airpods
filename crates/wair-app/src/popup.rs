@@ -17,6 +17,7 @@ use crate::i18n::{t, tf};
 use crate::ui::{self, Pal, label};
 use wair_core::device::{Battery, BatteryStatus};
 use wair_core::nearby::OfferState;
+use wair_win::pointer::{self, Button};
 
 pub const WINDOW: (f32, f32) = (384.0, 620.0);
 const CARD_W: f32 = 352.0;
@@ -105,7 +106,7 @@ pub struct PopupState {
     controls: Option<backend::Live>,
     volume: Option<i32>,
     refresh: Option<Instant>,
-    down: bool,
+    outside: OutsideClick,
     dragging: bool,
     pub view: View,
     pub devices: Vec<Device>,
@@ -145,7 +146,7 @@ impl Default for PopupState {
             controls: None,
             volume: None,
             refresh: None,
-            down: false,
+            outside: OutsideClick::default(),
             dragging: false,
             view: View::CaseOpen,
             devices: Vec::new(),
@@ -226,6 +227,41 @@ pub fn start(s: &mut PopupState, demo: Demo, tx: &mut Tx) {
 
 // ---- actions ----------------------------------------------------------------------------------
 
+// Windows activates the tray on left-button UP. Dismissing on the corresponding
+// DOWN would make that activation open the panel again.
+#[derive(Default)]
+struct OutsideClick {
+    down: bool,
+    waiting_for_release: bool,
+    fallback: Option<Instant>,
+}
+
+fn tray_contains([left, top, width, height]: [i32; 4], (x, y): (i32, i32)) -> bool {
+    (left..left.saturating_add(width)).contains(&x) && (top..top.saturating_add(height)).contains(&y)
+}
+
+impl OutsideClick {
+    fn should_close(&mut self, now: Instant, button: Option<Button>, outside: impl FnOnce() -> bool,
+                    over_tray: impl FnOnce() -> Option<bool>) -> bool {
+        let pressed = button.is_some() && !self.down;
+        self.down = button.is_some();
+        if pressed && outside() {
+            if button == Some(Button::Other) { return true; }
+            match over_tray() {
+                Some(inside) => return !inside,
+                // Explorer may not expose a rect for icons in the overflow flyout.
+                // Give the tray callback first refusal, even after a long press.
+                None => self.waiting_for_release = true,
+            }
+        }
+        if !self.down && self.waiting_for_release {
+            self.waiting_for_release = false;
+            self.fallback = Some(now + Duration::from_millis(80));
+        }
+        self.fallback.is_some_and(|due| now >= due)
+    }
+}
+
 /// The tray panel shares the overlay, but stays open until dismissed.
 pub fn toggle() {
     let Some(h) = HANDLE.get() else { return };
@@ -247,7 +283,7 @@ pub fn toggle() {
         s.tick_at = None;
         s.close_at = None;
         s.dragging = false;
-        s.down = wair_win::pointer::button_down();
+        s.outside = OutsideClick { down: pointer::pressed_button().is_some(), ..Default::default() };
         s.volume = s.attached.as_ref().and_then(|_| wair_win::audio::master_volume(None).ok());
         s.refresh = Some(Instant::now() + Duration::from_millis(250));
         s.epoch += 1;
@@ -536,12 +572,18 @@ pub fn poll(s: &mut PopupState, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if s.quick {
-        let down = wair_win::pointer::button_down();
-        if down && !s.down && !s.dragging && wair_win::pointer::outside_window("wair-pods popup") {
+        let button = pointer::pressed_button();
+        let pos = if button.is_some() && !s.outside.down && !s.dragging { pointer::position() } else { None };
+        if s.outside.should_close(now, button,
+            || pos.is_some_and(|at| pointer::outside_window("wair-pods popup", at)),
+            || {
+                let tray = crate::TRAY.get()?.lock().unwrap_or_else(|e| e.into_inner());
+                Some(tray_contains(tray.as_ref()?.rect()?, pos?))
+            },
+        ) {
             dismiss(s);
             return true;
         }
-        s.down = down;
     }
     if s.live && (s.quick || s.close_at.is_some()) && matches!(s.view, View::Connected | View::CaseOpen)
         && s.attached.is_some() && !s.dragging && s.refresh.is_none_or(|at| now >= at) {
@@ -968,6 +1010,27 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_press_leaves_dismissal_to_activation() {
+        let mut click = OutsideClick::default();
+        let now = Instant::now();
+        let rect = [-60, 900, 24, 24];
+        assert!(!click.should_close(now, Some(Button::Left), || true, || Some(tray_contains(rect, (-55, 910)))));
+        assert!(!click.should_close(now + Duration::from_secs(1), None, || false, || None));
+        assert!(click.should_close(now + Duration::from_secs(2), Some(Button::Left), || true,
+            || Some(tray_contains(rect, (-36, 910)))));
+    }
+
+    #[test]
+    fn missing_tray_bounds_wait_for_release_and_allow_outside_dismissal() {
+        let mut click = OutsideClick::default();
+        let now = Instant::now();
+        assert!(!click.should_close(now, Some(Button::Left), || true, || None));
+        let released = now + Duration::from_secs(2);
+        assert!(!click.should_close(released, None, || false, || None));
+        assert!(click.should_close(released + Duration::from_millis(100), None, || false, || None));
+    }
 
     #[test]
     fn listening_lock_follows_wear_and_charging() {
