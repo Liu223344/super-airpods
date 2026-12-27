@@ -361,6 +361,7 @@
     "popup.multiSubTwo": "附近有你的兩副 AirPods。",
     "popup.multiSubThree": "附近有你的三副 AirPods。",
     "popup.multiSubOther": "附近有你的 {count} 副 AirPods。",
+    "popup.wearRequired": "需佩戴耳機",
     "popup.connected": "已連線",
     "popup.failedTitle": "無法連線",
     "popup.failedBody": "請確定 AirPods 靠近你的電腦，然後再試一次。",

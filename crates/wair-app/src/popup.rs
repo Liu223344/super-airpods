@@ -775,8 +775,8 @@ fn device(s: &PopupState, p: &Pal) -> El {
     }
     c = c.child(batteries(d, p));
     match s.view {
-        View::Connected => c = c.child(controls(s, d.address, p)),
-        View::CaseOpen if s.held.is_none() => c = c.child(controls(s, d.address, p)),
+        View::Connected => c = c.child(controls(s, d, p)),
+        View::CaseOpen if s.held.is_none() => c = c.child(controls(s, d, p)),
         View::Offer => {
             let index = s.active;
             c = c.child(col().key("actions").w_full().gap(8.0).pt(4.0)
@@ -797,7 +797,23 @@ fn device(s: &PopupState, p: &Pal) -> El {
     c
 }
 
-fn controls(s: &PopupState, address: u64, p: &Pal) -> El {
+/// Either ear is enough. While wear reports are unavailable, only two charging
+/// buds are conclusive. Over-ear models do not report left/right wear.
+fn needs_wear(d: &Device, live: Option<&backend::Live>) -> bool {
+    if d.art == "max" { return false; }
+    if let Some(live) = live {
+        if live.buds_in_case { return true; }
+        match (live.left_in_ear, live.right_in_ear) {
+            (Some(true), _) | (_, Some(true)) => return false,
+            (Some(false), Some(false)) => return true,
+            _ => {}
+        }
+    }
+    [d.left, d.right].iter().all(|b| b.is_some_and(|b| b.charging))
+}
+
+fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
+    let address = d.address;
     use wair_core::settings::Capabilities;
     let simulated = !s.live;
     let volume = if simulated { Some(42) } else { s.volume.filter(|_| s.attached.as_ref().is_some_and(|d| d.address == address)) };
@@ -817,25 +833,29 @@ fn controls(s: &PopupState, address: u64, p: &Pal) -> El {
     let pct = volume.map_or_else(|| "—".to_string(), |v| format!("{v}%"));
     let mut c = col().key("controls").w_full().gap(10.0)
         .child(line.child(label(&pct, 14.0, 620.0, p.ink).w(44.0).align(Align::End)));
+    let live = s.controls.as_ref().filter(|_| !simulated && s.attached.as_ref().is_some_and(|a| a.address == address));
+    let locked = needs_wear(d, live);
     let (enabled, selected) = if simulated {
         (crate::MODES.to_vec(), Some(crate::ListeningMode::Transparency))
-    } else if let Some(live) = s.controls.as_ref().filter(|live|
-        live.caps.has(Capabilities::LISTENING_MODE) && s.attached.as_ref().map(|d| d.address) == Some(address)) {
+    } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
         (crate::available_modes(live.caps), live.listening_mode)
     } else {
         (Vec::new(), None)
     };
     let width = ART_W / crate::MODES.len() as f32;
     let buttons = crate::MODES.into_iter().map(|(mode, key)| {
-        let allowed = enabled.iter().any(|&(m, _)| m == mode);
+        let supported = enabled.iter().any(|&(m, _)| m == mode);
+        let allowed = supported && !locked;
         let on = selected == Some(mode);
         let title = t(key);
-        let tint = if !allowed { p.ink.alpha(0.3) } else if on { ui::blue() } else { p.ink.alpha(0.75) };
+        let tint = if !supported && !locked { p.ink.alpha(0.3) } else if on { ui::blue() } else { p.ink.alpha(0.75) };
         let button = col().key(key).w(width).items_center().gap(5.0)
             .role("radio").checked(on).disabled(!allowed).label(title.clone());
         let button = if !allowed { button } else {
             button.on_press(move |s: &mut PopupState| {
                 if simulated || !s.live || s.attached.as_ref().map(|d| d.address) != Some(address) { return; }
+                let Some(device) = s.devices.get(s.active) else { return };
+                if device.address != address || needs_wear(device, s.controls.as_ref()) { return; }
                 if let Some(live) = s.controls.as_mut() { live.listening_mode = Some(mode); }
                 crate::command(|c| c.command("listening mode", move |session| {
                     session.address() != address || session.set_listening_mode(mode)
@@ -847,7 +867,17 @@ fn controls(s: &PopupState, address: u64, p: &Pal) -> El {
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
-    c = c.child(row().key("listening").w_full().center().children(buttons));
+    let modes = row().key("listening").w_full().center().children(buttons);
+    if locked {
+        c = c.child(col().key("wear-lock").w_full()
+            .child(modes.opacity(0.28))
+            .child(row().absolute(0.0, 0.0).w_full().h_full().center().hit()
+                .child(row().h(32.0).px(16.0).radius(16.0).center()
+                    .fill(p.card_solid).border(1.0, p.rim)
+                    .child(label(&t("popup.wearRequired"), 14.0, 640.0, p.ink)))));
+    } else {
+        c = c.child(modes);
+    }
     c
 }
 
@@ -938,6 +968,25 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_lock_follows_wear_and_charging() {
+        let mut live = backend::Live::default();
+        assert!(needs_wear(&pro3_in_case(), None));
+        assert!(!needs_wear(&pro3(), Some(&live)));
+        live.buds_in_case = true;
+        assert!(needs_wear(&pro3(), Some(&live)));
+        live.buds_in_case = false;
+        live.left_in_ear = Some(false);
+        live.right_in_ear = Some(false);
+        assert!(needs_wear(&pro3(), Some(&live)));
+        assert!(!needs_wear(&max(), Some(&live)));
+        live.left_in_ear = Some(true);
+        assert!(!needs_wear(&pro3_in_case(), Some(&live)));
+        live.left_in_ear = Some(false);
+        live.right_in_ear = Some(true);
+        assert!(!needs_wear(&pro3(), Some(&live)));
+    }
 
     #[test]
     fn spinner_advances_only_while_connecting() {

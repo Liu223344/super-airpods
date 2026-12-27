@@ -361,6 +361,7 @@
     "popup.multiSubTwo": "Two of your AirPods are nearby.",
     "popup.multiSubThree": "Three of your AirPods are nearby.",
     "popup.multiSubOther": "{count} of your AirPods are nearby.",
+    "popup.wearRequired": "Put on your AirPods",
     "popup.connected": "Connected",
     "popup.failedTitle": "Couldn't connect",
     "popup.failedBody": "Make sure your AirPods are close to your PC and try again.",
