@@ -1,0 +1,25 @@
+name: Sign offline heart shortcut
+on:
+  push:
+    branches: [feature/health-shortcut]
+    paths: [tools/heart-shortcut.py, .github/workflows/heart-shortcut.yml]
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 tools/heart-shortcut.py
+          plutil -lint Heart.unsigned.shortcut
+          shortcuts sign --mode anyone --input Heart.unsigned.shortcut --output Super-AirPods.shortcut
+          test -s Super-AirPods.shortcut
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Super-AirPods-Shortcut
+          path: Super-AirPods.shortcut
+          if-no-files-found: error
