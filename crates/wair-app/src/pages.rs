@@ -700,6 +700,7 @@ fn section(s: &State, key: &'static str, title: &str, detail: &str, glyph: &'sta
         .hover_fill(ui::ink().alpha(0.04)).role("button").label(title)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
+            s.uninstall = Uninstall::Idle;
             if !s.open_settings.remove(key) { s.open_settings.insert(key); }
         })
         .child(row().size(32.0, 32.0).radius(9.0).center().fill(color.alpha(0.12))
@@ -793,7 +794,61 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     out = out.child(section(s, "connection", &t("settings.connection"), &t("settings.connectionHint"), &ui::POWER, connection, p))
         .child(section(s, "appearance", &t("settings.appearance"), &t("settings.appearanceHint"), &ui::MIXER, appearance, p))
         .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service), p));
-    vec![out]
+    vec![out.child(uninstall_row(s.uninstall, service.update_busy() || s.timeline.busy(), p))]
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Uninstall {
+    #[default]
+    Idle,
+    Confirm,
+    Failed,
+}
+
+fn uninstall_row(stage: Uninstall, busy: bool, p: &Pal) -> El {
+    let mut card = surface(col().key("uninstall-card").w_full(), 12., p);
+    if stage == Uninstall::Confirm && !busy {
+        let cancel = ui::subtle("uninstall-cancel", &t("restart.cancel"), p).flex_basis(0.).grow(1.)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                s.uninstall = Uninstall::Idle;
+            });
+        let confirm = row().key("uninstall-confirm").flex_basis(0.).grow(1.).min_h(40.).center().radius(20.)
+            .role("button").label(t("uninstall.confirm")).fill(ui::red().alpha(0.13))
+            .hover_fill(ui::red().alpha(0.22))
+            .child(label(&t("uninstall.confirm"),14.,620.,ui::red()))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                if s.uninstall != Uninstall::Confirm || s.timeline.busy() || s.snap.service.update_busy() { return; }
+                tx.instant();
+                s.uninstall = Uninstall::Idle;
+                if s.timeline.demo || !crate::history::backup_before_uninstall() { return; }
+                if let Err(e) = wair_win::uninstall::launch() {
+                    log::warn!("uninstaller: {e}");
+                    s.uninstall = Uninstall::Failed;
+                } else {
+                    command(|c| c.stop());
+                    tx.quit();
+                }
+            });
+        return card.padding(16.).gap(14.)
+            .child(texts(&t("uninstall.question"), Some(&t("uninstall.warning"))))
+            .child(row().w_full().center_y().gap(10.).child(cancel).child(confirm));
+    }
+    let button = row().key("uninstall-open").w_full().min_h(52.).px(14.).center_y().gap(12.)
+        .role("button").label(t("uninstall.title"))
+        .child(row().size(32.,32.).center().radius(9.).fill(ui::red().alpha(0.12))
+            .child(icon(&ui::TRASH,19.).color(ui::red())))
+        .child(label(&t("uninstall.title"),15.,550.,ui::red()));
+    card = card.child(if busy { button.disabled(true).opacity(0.4) } else {
+        button.hover_fill(ui::red().alpha(0.05)).on_press(|s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            s.uninstall = Uninstall::Confirm;
+        })
+    });
+    if stage == Uninstall::Failed {
+        card = card.child(label(&t("uninstall.failed"),13.,480.,p.label2).wrap().px(16.).pb(12.));
+    }
+    card
 }
 
 /// Low audio latency: the keep-alive holds Windows' sound stream to the pair open. Changes only

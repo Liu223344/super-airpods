@@ -4,6 +4,8 @@
 
 # Super AirPods
 
+简体中文 · [English (upstream guide)](README.en.md)
+
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
 [下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.5/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
@@ -52,7 +54,7 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 `0.5.5` 的校验值为
 
 ```text
-aacd9409dfce1fa23c2d88fbd038f25f7802b96528531e1a61bdfd409fc00d9a
+935666d3f16730309a6c88f0096ac0fac664e0562da55dcbf507d65f7a3dfbe9
 ```
 
 </details>
@@ -106,13 +108,20 @@ Windows 音频连接和耳机控制通道可以处于不同状态。先确认安
 
 请先保存提示框所列的安装日志。若日志中的 1115 是 [Windows 系统错误码](https://learn.microsoft.com/zh-cn/windows/win32/debug/system-error-codes--1000-1299-)，表示系统正在关机。请等 Windows 完整启动后再试。若蓝牙外设也出现异常，优先按下方方式恢复。提交 [Issue](https://github.com/Liu223344/super-airpods/issues/new) 时请附上耳机型号、Windows 版本、蓝牙适配器型号、错误代码及相关日志片段，并遮盖用户名、蓝牙地址等个人信息。
 
+## 备份与还原心率记录
+
+打开「Windows 设置 → 心率 → 心率记录」，点击「导出心率」保存全部日期的数据。CSV 文件包含日期、时间和每分钟心跳次数（Date,Time,BPM），未经加密，请保存在应用目录以外的安全位置。点击「导入心率」可合并备份，重复导入同一份文件不会增加重复记录。
+
+有记录时，交互式卸载会先询问是否导出。选择「取消」或导出失败会停止卸载。
+
 ## 卸载与恢复
 
 安装程序包含客户端、后台服务和 USBip 组件。在兼容设备上，后台服务通过 WinUSB 接管蓝牙适配器，再将它作为虚拟适配器交回 Windows。仅退出托盘程序不会撤销驱动配置。
 
 1. 如果蓝牙键鼠失灵，先使用有线键鼠或触控板。
-2. 打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **wair-pods**，选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
-3. 重启电脑并检查蓝牙。如果仍有异常，请记录设备管理器中的错误代码，并使用电脑厂商提供的对应型号蓝牙驱动进行修复。
+2. 在应用内打开「Windows 设置」，点击最下方的「卸载 wair-pods」，再点击「确认卸载」打开卸载向导。要保留心率记录，请在询问是否删除设置和记录时选择「否」。
+3. 如果应用无法启动，打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **wair-pods**，选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
+4. 重启电脑并检查蓝牙。如果仍有异常，请记录设备管理器中的错误代码，并使用电脑厂商提供的对应型号蓝牙驱动进行修复。
 
 ## 从源码构建
 

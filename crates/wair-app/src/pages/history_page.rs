@@ -13,6 +13,8 @@ const PAD: f32 = 6.;
 #[derive(Default)]
 pub struct Timeline {
     pub demo: bool,
+    pending: Option<(bool, std::sync::mpsc::Receiver<std::io::Result<usize>>)>,
+    csv_status: Option<String>,
     date: u32,
     cursor: Option<Reading>,
     zoom: usize,
@@ -50,6 +52,32 @@ fn nearest(samples: &[Reading], second: u32) -> usize {
 }
 
 impl Timeline {
+    pub fn busy(&self) -> bool { self.pending.is_some() }
+
+    pub fn poll_transfer(&mut self, tx: &mut rune::Tx) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some((save, rx)) = &self.pending else { return false };
+        let save = *save;
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => {
+                tx.wake_after(std::time::Duration::from_millis(150));
+                return false;
+            }
+            Ok(Ok(n)) => {
+                if !save {
+                    self.date = 0;
+                    self.skip = 0;
+                    self.reset_chart();
+                }
+                crate::i18n::tf(if save { "csv.exported" } else { "csv.imported" }, &[("count", &n.to_string())])
+            }
+            _ => t("csv.error"),
+        };
+        self.pending = None;
+        self.csv_status = Some(result);
+        true
+    }
+
     pub fn reset_chart(&mut self) {
         self.cursor = None;
         self.zoom = 0;
@@ -284,6 +312,33 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
         .child(label(&date_text(day.date),17.,640.,ui::ink())).child(space())
         .child(navigate("later", false, day.next));
     let mut out = vec![nav];
+    let action = |save: bool| {
+        let key = if save { "csv.export" } else { "csv.import" };
+        let button = ui::subtle(key, &t(key), p).flex_basis(0.).grow(1.);
+        if tl.busy() || (save && day.samples.is_empty() && day.previous.is_none() && day.next.is_none()) {
+            return button.opacity(0.45);
+        }
+        button.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            let tl = &mut s.timeline;
+            if tl.demo || tl.busy() { return; }
+            tl.csv_status = None;
+            match history::transfer(save) {
+                Ok(Some(rx)) => {
+                    tl.pending = Some((save, rx));
+                    tx.wake_after(std::time::Duration::from_millis(150));
+                }
+                Ok(None) => {}
+                Err(_) => tl.csv_status = Some(t("csv.error")),
+            }
+        })
+    };
+    let mut files = col().w_full().gap(6.)
+        .child(row().w_full().gap(8.).child(action(false)).child(action(true)))
+        .child(label(&t("csv.privacy"),12.,480.,p.label2).wrap());
+    if let Some(msg) = if tl.busy() { Some(t("csv.busy")) } else { tl.csv_status.clone() } {
+        files = files.child(label(&msg,13.,520.,ui::ink()).wrap());
+    }
+    out.push(files);
     if day.failed { out.push(label(&t("history.failed"),13.,500.,rose()).wrap()); }
     if data.is_empty() {
         out.push(surface(col().w_full().py(38.).px(20.).items_center().gap(12.),18.,p)

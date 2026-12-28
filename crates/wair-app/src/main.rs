@@ -138,6 +138,7 @@ struct State {
     animations: Vec<(&'static str, Image, Pixels)>,
     /// The restart page asks before restarting.
     restart_confirm: bool,
+    uninstall: pages::Uninstall,
     /// The Hotkeys page's row recording a shortcut.
     recording: Option<pages::Recording>,
 }
@@ -148,6 +149,7 @@ impl State {
         // scroll range shrinks. Swap the title, viewport and body together.
         tx.settle();
         if page == Page::History { self.timeline.reset_chart(); }
+        self.uninstall = Default::default();
         self.page = page;
     }
 }
@@ -165,6 +167,7 @@ fn state() -> State {
         _cache: None,
         animations: Vec::new(),
         restart_confirm: false,
+        uninstall: Default::default(),
         recording: None,
     }
 }
@@ -754,6 +757,7 @@ fn state_from(snap: Snapshot) -> State {
 
 /// Clears the toast once its time is up.
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    let changed = s.timeline.poll_transfer(tx);
     let spinning = shown(s).is_some_and(|d| d.conn == Conn::Connecting);
     if spinning {
         s.spinner_time = clock;
@@ -766,9 +770,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         Some((_, at)) => {
             tx.wake_after(TOAST_FOR.saturating_sub(at.elapsed()));
-            spinning
+            spinning || changed
         }
-        None => spinning,
+        None => spinning || changed,
     }
 }
 
@@ -967,6 +971,10 @@ fn start_backend(main: AppHandle<State>) {
 fn main() {
     wair_win::console::attach_parent();
     logging::init();
+    if std::env::args().any(|a| a == "--backup-before-uninstall") {
+        i18n::init("system");
+        std::process::exit(if history::backup_before_uninstall() { 0 } else { 1 });
+    }
     // Title bar, taskbar and Alt+Tab icon of every window opened from here on.
     if let Err(e) = rune::set_app_icon(include_bytes!("../assets/app-icon-256.png").as_slice()) {
         log::warn!("app icon: {e}");

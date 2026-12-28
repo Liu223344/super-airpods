@@ -1,4 +1,6 @@
 <!-- release: v0.5.4 -->
+
+[简体中文 · Super AirPods](README.md) · English (upstream guide)
 <p align="center"><img src="docs/logo.png" width="128" alt="wair-pods logo"></p>
 
 <h1 align="center">wair-pods</h1>
@@ -355,6 +357,10 @@ Older versions of WPods needed Windows Test Mode and Secure Boot off. This versi
 If the install fails, run Setup again.
 
 **Updating:** wair-pods keeps itself up to date. It checks for new versions, downloads them in the background and installs them the next time wair-pods starts. To update right away, click **Update now** when wair-pods shows a new version. You can turn automatic updates off in wair-pods' Windows settings page. Running a newer Setup by hand works too and keeps your choices.
+
+## Heart rate backups
+
+Under Windows Settings → Heart Rate → Heart Rate History, export all dates to a plain CSV (Date,Time,BPM). Store it privately outside the application folder. Import merges the readings and skips duplicates. Interactive uninstall offers to export existing readings. Canceling the backup or a failed export stops the uninstall.
 
 ## Uninstall
 

@@ -1113,12 +1113,35 @@ begin
     RegDeleteValue(HKCU, RunKey, Name);
 end;
 
+// The in-app entry has already offered a backup in the signed-in user's session.
+function InitializeUninstall(): Boolean;
+var
+  Code, I: Integer;
+  Exe: String;
+begin
+  Result := True;
+  if UninstallSilent then exit;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/HEARTCHECKED') = 0 then exit;
+  if not DirExists(ExpandConstant('{localappdata}\WPods\Super-AirPods\heart')) then exit;
+  Exe := ExpandConstant('{app}\wair-pods.exe');
+  if FileExists(Exe) then begin
+    if Exec(Exe, '--backup-before-uninstall', ExpandConstant('{app}'), SW_SHOWNORMAL,
+        ewWaitUntilTerminated, Code) then begin
+      Result := Code = 0;
+      exit;
+    end;
+  end;
+  Result := MsgBox('Could not open heart rate backup. Continue uninstalling without exporting?',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ReplugCode: Integer;
 begin
   if CurUninstallStep = usUninstall then begin
-    RemoveSettings := SuppressibleMsgBox('Also remove your wair-pods settings?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
+    RemoveSettings := SuppressibleMsgBox('Also remove your wair-pods settings and local heart rate history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
       IDNO) = IDYES;
     StopApps;
     LogBluetoothDevices('uninstall: before');

@@ -1,0 +1,163 @@
+//! Portable, local-time backups. Serialize transfers with sensor writes on the recorder.
+use super::*;
+use std::collections::{BTreeMap, HashMap};
+use crate::i18n::t;
+use wair_win::heart_files;
+
+const HEADER: &str = "Date,Time,BPM";
+fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "Invalid heart rate CSV") }
+
+fn parse(line: &str) -> io::Result<(u32, Reading)> {
+    if !line.is_ascii() || !(22..=23).contains(&line.len()) { return Err(invalid()); }
+    for (i, b) in line.bytes().enumerate() {
+        let valid = match i { 4|7 => b == b'-', 10|19 => b == b',', 13|16 => b == b':', _ => b.is_ascii_digit() };
+        if !valid { return Err(invalid()); }
+    }
+    let num = |s: &str| s.parse::<u32>().map_err(|_| invalid());
+    let (y,m,d) = (num(&line[..4])?, num(&line[5..7])?, num(&line[8..10])?);
+    let leap = y%4 == 0 && (y%100 != 0 || y%400 == 0);
+    let days = match m { 2 if leap => 29, 2 => 28, 4|6|9|11 => 30, 1..=12 => 31, _ => 0 };
+    let (h,min,s,bpm) = (num(&line[11..13])?,num(&line[14..16])?,num(&line[17..19])?,num(&line[20..])?);
+    if y < 1900 || d == 0 || d > days || h >= 24 || min >= 60 || s >= 60 || !(30..=220).contains(&bpm) {
+        return Err(invalid());
+    }
+    Ok((y*10000+m*100+d, Reading { second:h*3600+min*60+s, bpm:bpm as u8 }))
+}
+
+impl Archive {
+    pub(super) fn export_csv(&self, path: &Path) -> io::Result<usize> {
+        let parent = path.parent().ok_or_else(invalid)?.canonicalize()?;
+        let profile = self.dir.parent().and_then(Path::parent).ok_or_else(invalid)?.canonicalize()?;
+        let exe = std::env::current_exe()?.canonicalize()?;
+        if parent.starts_with(&profile) || parent.starts_with(exe.parent().ok_or_else(invalid)?) {
+            return Err(io::Error::other("Choose a folder outside the application and its data"));
+        }
+        // Never truncate an existing backup on a partial read, cancellation or write error.
+        let tmp = parent.join(format!(".super-airpods-{}.tmp", std::process::id()));
+        let file = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        let result = (|| {
+            let mut out = io::BufWriter::new(file);
+            writeln!(out,"{HEADER}")?;
+            let mut count = 0;
+            for &date in &self.days {
+                let (data,partial) = read(&self.file(date))?;
+                if partial { return Err(invalid()); }
+                for r in data {
+                    let v = r.second;
+                    writeln!(out,"{:04}-{:02}-{:02},{:02}:{:02}:{:02},{}",date/10000,date/100%100,date%100,v/3600,v/60%60,v%60,r.bpm)?;
+                    count += 1;
+                }
+            }
+            if count == 0 { return Err(invalid()); }
+            out.flush()?;
+            out.get_ref().sync_all()?;
+            drop(out);
+            fs::rename(&tmp, path)?;
+            Ok(count)
+        })();
+        if result.is_err() { let _ = fs::remove_file(&tmp); }
+        result
+    }
+
+    pub(super) fn import_csv(&self, path: &Path) -> io::Result<usize> {
+        let mut lines = BufReader::new(fs::File::open(path)?).lines();
+        if lines.next().ok_or_else(invalid)??.trim_start_matches('\u{feff}') != HEADER { return Err(invalid()); }
+        let mut days: BTreeMap<u32, Vec<Reading>> = BTreeMap::new();
+        let today = local_stamp().0;
+        for line in lines {
+            let line = line?;
+            if line.is_empty() { continue; }
+            let (date, r) = parse(&line)?;
+            if date > today { return Err(invalid()); }
+            days.entry(date).or_default().push(r);
+        }
+        if days.is_empty() { return Err(invalid()); }
+        fs::create_dir_all(&self.dir)?;
+        let mut count = 0;
+        for (date, data) in days {
+            let file = self.file(date);
+            let mut existing = HashMap::<(u32,u8),usize>::new();
+            if file.try_exists()? {
+                let (old,partial) = read(&file)?;
+                if partial { return Err(invalid()); }
+                for r in old { *existing.entry((r.second,r.bpm)).or_default() += 1; }
+            }
+            // A sensor can legitimately emit two equal measurements in the same second.
+            let mut additions = String::new();
+            for r in data {
+                let n = existing.entry((r.second,r.bpm)).or_default();
+                if *n > 0 { *n -= 1; continue; }
+                additions.push_str(&encode(r)?);
+                count += 1;
+            }
+            if !additions.is_empty() {
+                let mut out = OpenOptions::new().create(true).append(true).open(file)?;
+                out.write_all(additions.as_bytes())?;
+                out.sync_data()?;
+            }
+        }
+        Ok(count)
+    }
+}
+
+pub fn transfer(save: bool) -> io::Result<Option<mpsc::Receiver<io::Result<usize>>>> {
+    let Some(path) = heart_files::pick(save, &t(if save {"csv.export"} else {"csv.import"}))? else { return Ok(None) };
+    let (tx,rx) = mpsc::channel();
+    RECORDER.get().ok_or_else(invalid)?.send(Message::Transfer(path,save,tx)).map_err(|_| invalid())?;
+    Ok(Some(rx))
+}
+
+pub fn backup_before_uninstall() -> bool {
+    let Some(root) = SettingsStore::default_dir() else { return false };
+    let dir = root.join("Super-AirPods").join("heart");
+    if !dir.exists() { return true; }
+    let book = Archive::open(dir);
+    if book.days.is_empty() { return true; }
+    match heart_files::ask_backup(&t("csv.ask")) {
+        None => false,
+        Some(false) => true,
+        Some(true) => {
+            let result = if RECORDER.get().is_some() {
+                transfer(true).and_then(|rx| match rx {
+                    None => Ok(None),
+                    Some(rx) => rx.recv().map_err(|_| invalid())?.map(Some),
+                })
+            } else {
+                heart_files::pick(true,&t("csv.export")).and_then(|p| p.map(|p| book.export_csv(&p)).transpose())
+            };
+            match result {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(_) => { heart_files::error(&t("csv.error")); false }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn csv_round_trip_keeps_duplicates_and_rejects_invalid_rows_before_writing() {
+        let dir = std::env::temp_dir().join(format!("super-csv-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let source = Archive::open(dir.join("source/app/heart"));
+        let dest = Archive::open(dir.join("dest/app/heart"));
+        let sample = Reading { second: 45296, bpm: 75 };
+        for _ in 0..2 { append(&source.file(20240229), sample).unwrap(); }
+        append(&source.file(20240301), Reading {second: 2, bpm: 101}).unwrap();
+        let csv = dir.join("backup.csv");
+        let source = Archive::open(source.dir);
+        assert_eq!(source.export_csv(&csv).unwrap(), 3);
+        assert!(source.export_csv(&source.dir.join("unsafe.csv")).is_err());
+        assert_eq!(dest.import_csv(&csv).unwrap(), 3);
+        assert_eq!(dest.import_csv(&csv).unwrap(), 0);
+        assert_eq!(read(&dest.file(20240229)).unwrap().0, [sample,sample]);
+        fs::write(&csv, "Date,Time,BPM\n2024-01-01,11:12:13,75\n2023-02-29,12:01:01,74\n").unwrap();
+        assert!(dest.import_csv(&csv).is_err());
+        assert!(!dest.file(20240101).exists());
+        assert!(parse("2024-01-01,24:00:00,80").is_err());
+        assert!(parse("2024-01-01,01:00:00,221").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

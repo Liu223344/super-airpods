@@ -24,7 +24,11 @@ pub struct Day {
     pub failed: bool,
 }
 
+mod csv;
+pub use csv::{backup_before_uninstall, transfer};
+
 enum Message {
+    Transfer(PathBuf, bool, mpsc::Sender<io::Result<usize>>),
     Add(u32, Reading),
     Load(u32),
     Flush(mpsc::Sender<()>),
@@ -46,6 +50,14 @@ pub fn start() {
             match msg {
                 Message::Flush(done) => { let _ = done.send(()); continue; }
                 Message::Load(date) => book.load(date),
+                Message::Transfer(path, save, reply) => {
+                    let result = if save { book.export_csv(&path) } else { book.import_csv(&path) };
+                    if !save {
+                        book = Archive::open(book.dir.clone());
+                        book.load(0);
+                    }
+                    let _ = reply.send(result);
+                }
                 Message::Add(date, sample) => book.add(date, sample),
             }
             if let Some(core) = crate::backend::get() { core.mark(); }
@@ -156,8 +168,7 @@ impl Archive {
     }
 }
 
-fn append(path: &Path, r: Reading) -> io::Result<()> {
-    if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
+fn encode(r: Reading) -> io::Result<String> {
     let mut bytes = r.second.to_le_bytes().to_vec();
     bytes.push(r.bpm);
     let encrypted = dpapi::protect(&bytes)?;
@@ -167,6 +178,12 @@ fn append(path: &Path, r: Reading) -> io::Result<()> {
         use std::fmt::Write;
         let _ = write!(line, "{b:02x}");
     }
+    Ok(line)
+}
+
+fn append(path: &Path, r: Reading) -> io::Result<()> {
+    if let Some(dir) = path.parent() { fs::create_dir_all(dir)?; }
+    let line = encode(r)?;
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())?;
     file.sync_data()

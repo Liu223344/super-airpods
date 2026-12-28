@@ -43,6 +43,8 @@ pub mod runtime;
 pub mod service_status;
 pub mod sound;
 pub mod startup;
+pub mod uninstall;
+pub mod heart_files;
 pub mod theme;
 
 /// A wide, NUL-terminated copy of `s`.
