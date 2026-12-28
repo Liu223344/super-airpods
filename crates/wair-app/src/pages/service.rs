@@ -3,7 +3,7 @@
 
 use rune::{Align, El, TextStyle, Tx, col, icon, row, text};
 
-use super::{group_with, switch_row, texts};
+use super::{group_with, texts};
 use crate::backend::ServiceView;
 use crate::i18n::{t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
@@ -94,7 +94,7 @@ pub fn update_note(service: &ServiceView, p: &Pal) -> Option<El> {
 }
 
 /// The Windows page's Updates group: the version with its status and Check or Update now, and
-/// the auto-update switch.
+/// the manual installation policy.
 pub fn update_group(service: &ServiceView, p: &Pal) -> Option<El> {
     let u = &service.update;
     let busy = service.update_busy();
@@ -122,10 +122,7 @@ pub fn update_group(service: &ServiceView, p: &Pal) -> Option<El> {
     let version = row().key("update-version").w_full().min_h(48.0).px(16.0).py(11.0).gap(12.0).center_y()
         .child(texts(&title, (!desc.is_empty()).then_some(desc.as_str())))
         .child(button);
-    let auto = u.auto;
-    let switch = switch_row("auto-update", &t("update.auto"), Some(&t("update.autoDesc")), auto, move |s| {
-        s.snap.service.update.auto = !auto;
-        command(move |c| c.set_auto_update(!auto));
-    });
-    group_with("updates", Some(label(&t("update.title"), 13.0, 600.0, p.label2).px(16.0)), vec![version, switch], p)
+    let policy = row().key("update-policy").w_full().px(16.0).py(11.0)
+        .child(texts("Liu223344/super-airpods", Some(&t("update.manualDesc"))));
+    group_with("updates", Some(label(&t("update.title"), 13.0, 600.0, p.label2).px(16.0)), vec![version, policy], p)
 }

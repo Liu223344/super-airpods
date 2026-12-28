@@ -11,9 +11,9 @@ AppId={{08E1B0A8-4D58-46F6-B9EC-006F5CC3A69F}
 AppName=wair-pods
 AppVersion={#AppVersion}
 AppPublisher=wair-pods
-AppPublisherURL=https://github.com/Yurcek/wair-pods
-AppSupportURL=https://github.com/Yurcek/wair-pods/issues
-AppUpdatesURL=https://github.com/Yurcek/wair-pods/releases
+AppPublisherURL=https://github.com/Liu223344/super-airpods
+AppSupportURL=https://github.com/Liu223344/super-airpods/issues
+AppUpdatesURL=https://github.com/Liu223344/super-airpods/releases
 AppCopyright=Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>; modifications (C) 2026 Yurcek
 LicenseFile=TERMS.rtf
 VersionInfoVersion={#AppVersion}
@@ -44,7 +44,6 @@ OutputBaseFilename=wair-pods-Setup
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: startup; Description: "Start wair-pods when I sign in"; Check: IsFirstInstall
-Name: autoupdate; Description: "Keep wair-pods up to date automatically"
 
 [InstallDelete]
 ; Service files the previous update moved aside while the service used them (see MoveServiceFilesAside).
@@ -170,8 +169,6 @@ var
   MovedAsideStamp: String;
   // The files are installed (ssPostInstall reached): no rollback can take the new service files away any more.
   FilesInstalled: Boolean;
-  // The Select Tasks page was shown (it shows the current auto-update choice, see CurPageChanged).
-  TasksPageShown: Boolean;
   // This run updates the C# version (its WPods.exe or WPods.Service.exe was in {app} when the install started).
   LegacyInstall: Boolean;
   // HandOverLegacyService stopped the C# service with the adapter kept on WinUSB; a copy of it is in {tmp}\legacy.
@@ -837,17 +834,7 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 var
   Problem: Integer;
-  AutoUpdate: Cardinal;
 begin
-  // An update shows the auto-update choice as it is now (the app may have changed it), not the one Setup remembers.
-  if (CurPageID = wpSelectTasks) and not TasksPageShown then begin
-    TasksPageShown := True;
-    if RegQueryDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'AutoUpdate', AutoUpdate) then
-      if AutoUpdate = 0 then
-        WizardSelectTasks('!autoupdate')
-      else
-        WizardSelectTasks('autoupdate');
-  end;
   if LeavePage <> nil then
     if CurPageID = LeavePage.ID then
       UpdateLeavePage(nil);
@@ -981,21 +968,6 @@ begin
     Result := True;
 end;
 
-// The service reads this value and the app's switch changes it; a silent update keeps the current choice.
-procedure SaveAutoUpdate;
-var
-  Value: Cardinal;
-begin
-  if not TasksPageShown and RegQueryDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'AutoUpdate', Value) then
-    Exit;
-  if WizardIsTaskSelected('autoupdate') then
-    Value := 1
-  else
-    Value := 0;
-  if not RegWriteDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'AutoUpdate', Value) then
-    Log('Could not write HKLM\SOFTWARE\WPods\Service\AutoUpdate.');
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
@@ -1024,8 +996,9 @@ begin
         WizardForm.StatusLabel.Caption := 'Turning Windows Test Mode off...';
         LeaveTestMode(True);
       end;
-    if not FromService then
-      SaveAutoUpdate;
+    // Reset the legacy preference even on an upgrade.
+    if not RegWriteDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'AutoUpdate', 0) then
+      Log('Could not reset legacy AutoUpdate.');
   end;
 end;
 

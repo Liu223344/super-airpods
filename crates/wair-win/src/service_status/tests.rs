@@ -61,7 +61,7 @@ impl Server {
 fn next(rx: &mpsc::Receiver<Change>) -> Change { rx.recv_timeout(Duration::from_secs(10)).expect("a change") }
 
 #[test]
-fn announces_once_replays_hd_voice_and_reconnects() {
+fn no_startup_update_replays_hd_voice_and_reconnects() {
     let name = format!("wair-win-test-{}-status", std::process::id());
     let server = Server::new(&name);
     let (tx, rx) = mpsc::channel();
@@ -75,8 +75,7 @@ fn announces_once_replays_hd_voice_and_reconnects() {
     update.available = "2.1.0".into();
 
     server.accept();
-    // Sent before the connect or after it, the HD voice choice arrives once, after "app started".
-    assert_eq!(server.recv(), ToService::AppStarted);
+    // HD voice must be first, without the legacy AppStarted notification.
     assert_eq!(server.recv(), ToService::SetHdVoice { address: 0x1122_3344_5566, on: true });
     server.send(&FromService::State { state: ServiceState::Running, detail: String::new() });
     server.send(&FromService::UpdateInfo(update.clone()));

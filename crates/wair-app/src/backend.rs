@@ -279,11 +279,13 @@ impl ServiceView {
         if !u.available.is_empty() {
             let key = match u.status {
                 UpdateStatus::Downloading => "update.downloading",
-                UpdateStatus::Ready => "update.ready",
                 UpdateStatus::Installing => "update.installing",
                 _ => "update.available",
             };
             return crate::i18n::tf(key, &[("version", &u.available)]);
+        }
+        if !u.error.is_empty() {
+            return crate::i18n::t("update.checkFailed");
         }
         if u.checked { crate::i18n::t("update.upToDate") } else { String::new() }
     }
@@ -356,7 +358,7 @@ struct ServiceSeen {
 }
 
 /// Release notes open only from here (`OpenReleaseNotes`).
-const RELEASES: &str = "https://github.com/Yurcek/wair-pods/releases/";
+const RELEASES: &str = "https://github.com/Liu223344/super-airpods/releases/";
 
 /// The updater's error codes; an unknown one reads as the install's.
 fn update_code(error: &str) -> &'static str {
@@ -1405,8 +1407,6 @@ impl Core {
 
     /// The Bluetooth-returned toast's "Try again": the service takes the adapter over again.
     pub fn retry_bluetooth(&self) { self.to_service("retry", ServiceStatus::retry); }
-
-    pub fn set_auto_update(&self, on: bool) { self.to_service("auto-update", move |s| s.set_auto_update(on)); }
 
     pub fn check_update(&self) { self.to_service("check-update", ServiceStatus::check_update); }
 

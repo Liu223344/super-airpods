@@ -2,9 +2,8 @@
 //! one connection, reopened with a capped backoff (1 s doubling up to 64 s) whenever it closes.
 //!
 //! The service sends its state and its update state after every connect and on every change. The
-//! app sends "app started" once per run (the service may then install an update it already
-//! downloaded), every HD voice choice again after each connect (the service forgets them when it
-//! restarts), and the user's commands. A command sent while the pipe is closed is logged and
+//! app replays HD voice choices on each connect and only sends explicit update commands.
+//! A command sent while the pipe is closed is logged and
 //! dropped.
 //!
 //! While the pipe cannot be opened the state is [`State::NotRunning`], or [`State::Native`] when
@@ -68,11 +67,11 @@ pub enum Change {
     Advert(Advert),
 }
 
-/// What is known before the service said anything (`UpdateInfo.Unknown`): auto-update on.
+/// What is known before the service said anything (`UpdateInfo.Unknown`): unattended updates are disabled.
 pub fn unknown_update() -> UpdateInfo {
     UpdateInfo {
         status: UpdateStatus::Idle,
-        auto: true,
+        auto: false,
         checked: false,
         installed: String::new(),
         available: String::new(),
@@ -150,8 +149,6 @@ impl ServiceStatus {
     /// Asks the service to take over the adapter again.
     pub fn retry(&self) { self.send(&ToService::Retry, "retry adapter takeover") }
 
-    pub fn set_auto_update(&self, on: bool) { self.send(&ToService::SetAutoUpdate(on), "auto-update") }
-
     pub fn check_update(&self) { self.send(&ToService::CheckUpdate, "check for updates") }
 
     pub fn update_now(&self) { self.send(&ToService::UpdateNow, "update now") }
@@ -178,7 +175,6 @@ impl ServiceStatus {
     fn send(&self, message: &ToService, what: &str) { send_locked(&lock(&self.inner.shared), message, what) }
 
     fn run(&self, connect: &dyn Fn() -> io::Result<Pipe>, on_change: &dyn Fn(Change)) {
-        let mut announced = false;
         loop {
             let opened = connect();
             let mut s = lock(&self.inner.shared);
@@ -204,11 +200,7 @@ impl ServiceStatus {
             };
             log::info!("service: pipe opened");
             s.pipe = Some(pipe.clone());
-            // Once per app run: lets the service install an already downloaded update.
-            if !announced {
-                announced = true;
-                send_locked(&s, &ToService::AppStarted, "app started");
-            }
+            // Legacy services interpret AppStarted as permission to install.
             for (&address, &on) in &s.hd_voice {
                 send_locked(&s, &ToService::SetHdVoice { address, on }, &hd_voice_what(address, on));
             }

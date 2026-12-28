@@ -571,7 +571,7 @@ impl<H: StatusHost> StatusPipeServer<H> {
             Some(u) => u.info(),
             None => UpdateInfo {
                 status: UpdateStatus::Idle,
-                auto: updater::auto(),
+                auto: false,
                 checked: false,
                 installed: updater::current().to_string(),
                 available: String::new(),
@@ -1124,7 +1124,7 @@ mod tests {
         let m = c.recv_ok();
         // [0x22, 0, auto, "installed\0\0\0"]
         assert_eq!(&m[..2], &[wair_ipc::status::UPDATE_INFO, 0]);
-        assert!(m[2] <= 1);
+        assert_eq!(m[2], 0);
         assert_eq!(&m[3..], format!("{}\0\0\0", updater::current()).as_bytes());
         drop(c);
         stop.cancel();

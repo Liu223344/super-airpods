@@ -6,7 +6,7 @@
 
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
-[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/tray-v0.5.4-1/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
+[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.5/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
 
 Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
@@ -35,8 +35,8 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 ## 首次安装
 
-1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/tray-v0.5.4-1/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
-2. 使用管理员权限运行安装向导。程序沿用 **wair-pods** 的名称和安装标识，可能覆盖已有版本。建议取消勾选自动更新，避免上游更新覆盖本版的托盘功能。
+1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.5/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
+2. 使用管理员权限运行安装向导。程序沿用 **wair-pods** 的名称和安装标识，可能覆盖已有版本。如果你正在使用 0.5.4 或更早的版本，请先手动安装一次 0.5.5，旧版仍然检查原项目。
 3. 按向导完成安装，如提示重启请重启。首次打开时阅读欢迎页，在 Windows 蓝牙设置中配对 AirPods。
 4. 右键托盘图标进入「设置」，在 Windows 设置页找到「AirPods 充电盒弹窗」和「打开充电盒时连接」。想手动决定何时连接，就关闭后者并从弹窗点「连接」。
 
@@ -49,13 +49,19 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 ```
 
-`tray-v0.5.4-1` 的校验值为
+`0.5.5` 的校验值为
 
 ```text
-1c83fa8211cca733c339339f0fae932adb223cb5da833e54dc84ef45232b002c
+40c9e7127df6b582a35f9ee419cf4c5833a437ebd51cd05b6e1404dd8f62e2f3
 ```
 
 </details>
+
+## 版本更新
+
+从 0.5.5 开始，后台服务启动时检查一次，之后每 5 小时向 [Liu223344/super-airpods](https://github.com/Liu223344/super-airpods/releases) 查询最新正式版。也可以右键托盘图标，打开「设置 → Windows 设置 → 更新」，点击「检查更新」。
+
+检查只读取版本信息。**只有点击「立即更新」后，程序才会下载、校验并安装新版本。** 如果检查后安装包发生变化，需要重新确认。关闭提示、重启应用或重启电脑均不会自动安装。更新会短暂中断蓝牙，请避开通话或游戏。
 
 ## 更多设置
 
@@ -109,7 +115,7 @@ cargo test --locked
 .\build.ps1
 ```
 
-安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `tray-v0.5.4-1`。
+安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.5`。
 
 ## 项目来源与许可
 

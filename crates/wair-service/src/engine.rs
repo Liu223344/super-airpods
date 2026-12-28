@@ -678,7 +678,7 @@ struct Inner {
     link: Mutex<Option<Arc<RadioLink>>>,
     removed_watch: Mutex<Option<DeviceWatch>>,
     adapter_resets: Mutex<VecDeque<Instant>>,
-    /// `None` while an update is being installed at start.
+    /// Available after initialization.
     updater: Mutex<Option<Arc<Updater>>>,
 }
 
@@ -734,16 +734,7 @@ impl ServiceEngine for Engine {
         {
             log::warn!(target: "pipe", "status pipe not served: {e}");
         }
-        // A downloaded update installs before any takeover; if Setup fails, the service starts as usual.
-        let starter = i.clone();
-        if updater::install_staged_at_start(move || {
-            if !starter.stopping() {
-                starter.start_running();
-            }
-        }) {
-            i.set_state(ServiceState::Updating, "installing an update");
-            return;
-        }
+        updater::discard_pending_install();
         i.start_running();
     }
 
@@ -1424,16 +1415,8 @@ impl StatusHost for Inner {
         self.signal(|s| s.retry = true);
     }
 
-    fn app_started(&self) {
-        if self.mic_capturing() || self.hci.call_audio_active() {
-            log::info!(target: "update", "app started during a recording or call: a downloaded update waits for the next start");
-            return;
-        }
-        let updater = lock(&self.updater).clone();
-        if let Some(u) = updater {
-            u.app_started();
-        }
-    }
+    // AppStarted is a legacy notification, never permission to install.
+    fn app_started(&self) {}
 
     fn set_hd_voice(&self, address: u64, on: bool) { Inner::set_hd_voice(self, address, on) }
 }
