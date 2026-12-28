@@ -123,6 +123,7 @@ impl Page {
 }
 
 struct State {
+    open_settings: std::collections::HashSet<&'static str>,
     timeline: pages::Timeline,
     spinner_time: f64,
     snap: Snapshot,
@@ -141,8 +142,19 @@ struct State {
     recording: Option<pages::Recording>,
 }
 
+impl State {
+    fn navigate(&mut self, page: Page, tx: &mut Tx) {
+        // Retiring the old page with a fade can expose its top after the
+        // scroll range shrinks. Swap the title, viewport and body together.
+        tx.settle();
+        if page == Page::History { self.timeline.reset_chart(); }
+        self.page = page;
+    }
+}
+
 fn state() -> State {
     State {
+        open_settings: Default::default(),
         timeline: pages::Timeline::default(),
         spinner_time: 0.0,
         snap: Snapshot::default(),
@@ -240,9 +252,9 @@ fn header(trailing: f32, page: Page, p: &ui::Pal) -> El {
         Some(title) => bar.pl(8.0)
             .child(row().key("back").size(36.0, 36.0).center().radius(18.0).hover_fill(ui::ink().alpha(0.06))
                 .role("button").label(t("common.back"))
-                .on_press(move |s: &mut State| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     pages::stop_recording(s);
-                    s.page = page.parent();
+                    s.navigate(page.parent(), tx);
                     if s.page == Page::Home {
                         turn_home();
                     }
@@ -395,7 +407,7 @@ fn no_pairs(p: &ui::Pal) -> El {
             .on_press(|_: &mut State| pages::launch("ms-settings:bluetooth")))
         .child(row().key("to-pair").px(10.0).py(6.0).radius(8.0).hover_fill(ui::ink().alpha(0.05))
             .role("link").label(t("menu.pairNew"))
-            .on_press(|s: &mut State| s.page = Page::Pair)
+            .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::Pair, tx))
             .child(label(&t("menu.pairNew"), 13.0, 600.0, blue())))
 }
 
@@ -462,7 +474,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Controls, d, Some(live)) => content = content.children(pages::controls(live, d, &p)),
         (Page::Hearing, _, Some(live)) => content = content.children(pages::hearing(live, &p)),
         (Page::History, ..) => content = content.children(pages::history_page(&s.timeline, &p)),
-        (Page::Windows, d, _) => content = content.children(pages::windows(d, &s.snap.prefs, &s.snap.service, &p)),
+        (Page::Windows, d, _) => content = content.children(pages::windows(s, d, live, &p)),
         (Page::Hotkeys, ..) => content = content.children(pages::hotkeys(&s.snap.prefs, &s.snap.pairs, limited, s.recording, &p)),
         (Page::Language, ..) => content = content.children(pages::language(&s.snap.prefs, &p)),
         (Page::Legal, ..) => content = content.children(pages::legal(&p)),
@@ -489,7 +501,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if page == Page::Home && !blocked {
         content = content.child(pages::legal_foot());
     }
-    let scroller = col().key("scroller").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(content);
+    let scroller = col().key(format!("scroller-{page:?}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(content);
     el().key("root").w_full().h_full()
         .on_window_focus(|_: &mut State, focused, tx| {
             // In the background no animation advances (none costs frames there).
@@ -583,6 +595,7 @@ fn demo_state() -> State {
     };
     let mut s = State { page, ..state_from(snap) };
     s.timeline.demo = true;
+    if args.iter().any(|a| a == "--heart") { s.open_settings.insert("heart"); }
     s.snap.prefs.first_run = args.iter().any(|a| a == "--first-run");
     // The heart-rate overlay switched on: its settings, and the overlay itself once one changes.
     s.snap.prefs.heart_overlay.enabled = args.iter().any(|a| a == "--heart");

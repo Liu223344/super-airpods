@@ -1,16 +1,13 @@
 //! The heart-rate overlay (upstream PR #49, `HeartOverlay.cs`): the pulse of AirPods Pro 3 in a
 //! corner of the screen or wherever it was dragged, above games and other apps. It never takes keys
 //! or focus, and takes clicks only while it is being moved.
-//!
-//! Ported: on/off, heart and number or number only, fixed or zone colour, unit, the beating heart,
-//! the backdrop, opacity, size, hiding without a reading, starting heart rate on attach, and the
-//! unlocked mode (drag, a saved position). Not ported: the live graph (shown as heart and number),
-//! and resizing with the wheel (the settings have a slider).
+//! The trend uses measured samples only, including repeated values.
 
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use rune::{Align, Color, Cursor, Cx, Display, DisplayTarget, Drag, El, OverlayHandle, OverlayInput, OverlayPlacement, Phase, ScreenEdge, Tx, col, el, icon, row};
+use rune::{Align, Color, Cursor, Cx, Display, DisplayTarget, Drag, El, OverlayHandle, OverlayInput, OverlayPlacement, Phase, ScreenEdge, Tx, col, el, canvas_with, Shape, row};
 use wair_core::settings::{Capabilities, HeartOverlay};
 
 use crate::backend::{self, Conn, Snapshot};
@@ -21,7 +18,7 @@ use crate::ui::{self, label};
 pub const WINDOW: (f32, f32) = (230.0, 72.0);
 /// From the corner's edges, in points.
 pub const MARGIN: f32 = 16.0;
-/// The beating heart's frame pace.
+/// Retry delay during native window creation.
 const FRAME: Duration = Duration::from_millis(33);
 const FADE: Duration = Duration::from_millis(160);
 
@@ -31,7 +28,8 @@ pub struct HeartState {
     cfg: HeartOverlay,
     bpm: Option<u8>,
     shown: bool,
-    start: Instant,
+    device: Option<u64>,
+    trend: VecDeque<u8>,
     /// Where the readout sits in its window, 0 (left, top) to 1 (right, bottom): as the window sits
     /// on its screen, so the readout reaches every edge although the window is wider.
     lean: (f32, f32),
@@ -61,7 +59,8 @@ impl Default for HeartState {
             cfg: HeartOverlay::default(),
             bpm: None,
             shown: false,
-            start: Instant::now(),
+            device: None,
+            trend: VecDeque::new(),
             lean: (1.0, 0.0),
             sizing: None,
             dragged: None,
@@ -204,6 +203,25 @@ fn drag(s: &mut HeartState, d: &mut Drag, _: &mut Tx) {
     }
 }
 
+const SAMPLES: usize = 30;
+
+impl HeartState {
+    fn push(&mut self, bpm: u8) {
+        if self.trend.len() == SAMPLES { self.trend.pop_front(); }
+        self.trend.push_back(bpm);
+    }
+}
+
+pub fn sample(address: u64, bpm: u8) {
+    if let Some(h) = HANDLE.get() {
+        h.update_if(move |s, _| {
+            if !s.shown || s.device != Some(address) { return false; }
+            s.push(bpm);
+            s.cfg.style != "bpm"
+        });
+    }
+}
+
 /// Follows each snapshot (`Core::subscribe`): shows, updates or hides the readout.
 pub fn follow(snap: &Snapshot) {
     let Some(h) = HANDLE.get() else { return };
@@ -218,6 +236,11 @@ pub fn follow(snap: &Snapshot) {
             cfg.scale = scale;
         }
         let mut changed = s.cfg != cfg || s.bpm != bpm || s.shown != want;
+        if s.device != attached || bpm.is_none() || !want {
+            changed |= !s.trend.is_empty();
+            s.trend.clear();
+        }
+        s.device = attached;
         if s.cfg.locked != cfg.locked
             && let Some(h) = HANDLE.get()
         {
@@ -239,9 +262,7 @@ pub fn follow(snap: &Snapshot) {
         if want {
             changed |= place(s);
         }
-        if want {
-            tx.wake_after(FRAME);
-        }
+        if want && s.unplaced { tx.wake_after(FRAME); }
         changed
     });
 }
@@ -252,7 +273,7 @@ fn h_fade(show: bool) {
     }
 }
 
-/// Keeps the heart beating while shown, and places the window once the screens are known.
+/// Maintains the window level and places the window once the screens are known.
 pub fn poll(s: &mut HeartState, _: f64, tx: &mut Tx) -> bool {
     if s.shown {
         let now = Instant::now();
@@ -267,11 +288,8 @@ pub fn poll(s: &mut HeartState, _: f64, tx: &mut Tx) -> bool {
         }
     }
     let moved = s.shown && s.unplaced && place(s);
-    let beating = s.shown && s.cfg.pulse && s.bpm.is_some() && s.cfg.style != "bpm";
-    if beating || s.shown && s.unplaced {
-        tx.wake_after(FRAME);
-    }
-    beating || moved
+    if s.shown && s.unplaced { tx.wake_after(FRAME); }
+    moved
 }
 
 /// The colour of a reading: fixed, or by zone (rest, moderate, vigorous, peak).
@@ -290,11 +308,26 @@ fn color_of(cfg: &HeartOverlay, bpm: Option<u8>) -> Color {
     Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// 0 to 1: a quick swell at each beat, then rest.
-fn beat(s: &HeartState) -> f32 {
-    let Some(bpm) = s.bpm.filter(|_| s.cfg.pulse) else { return 0.0 };
-    let phase = (s.start.elapsed().as_secs_f32() * f32::from(bpm) / 60.0).fract();
-    (-phase * 7.0).exp()
+fn trend(s: &HeartState, k: f32, tint: Color) -> El {
+    let mut data = s.trend.clone();
+    if data.is_empty() && let Some(bpm) = s.bpm { data.push_back(bpm); }
+    canvas_with(move |[w, h], _| {
+        let mut shape = Shape::new();
+        let Some(&min) = data.iter().min() else { return shape };
+        let max = *data.iter().max().unwrap();
+        let mid = (f32::from(min) + f32::from(max)) * 0.5;
+        let range = f32::from(max - min).max(12.0);
+        let pad = 4.0 * k;
+        let points: Vec<_> = data.iter().enumerate().map(|(i, &bpm)| {
+            let age = (data.len() - 1 - i) as f32;
+            let x = w - pad - age * (w - 2.0 * pad) / (SAMPLES - 1) as f32;
+            let y = h * 0.5 + (mid - f32::from(bpm)) * (h - 2.0 * pad) / range;
+            [x, y]
+        }).collect();
+        let [x, y] = *points.last().unwrap();
+        if points.len() > 1 { shape = shape.stroke(points, 2.2 * k, tint); }
+        shape.stroke([[x - 0.01, y], [x + 0.01, y]], 6.0 * k, tint)
+    }).size(80.0 * k, 34.0 * k)
 }
 
 pub fn view(s: &HeartState, _: &mut Cx<HeartState>) -> El {
@@ -302,21 +335,15 @@ pub fn view(s: &HeartState, _: &mut Cx<HeartState>) -> El {
     let k = cfg.scale as f32 / 100.0;
     let tint = color_of(cfg, s.bpm);
     let number = s.bpm.map_or_else(|| "--".to_string(), |b| b.to_string());
-    let with_heart = cfg.style != "bpm";
-    let mut readout = row().gap(8.0 * k).items_end();
-    if with_heart {
-        let size = 26.0 * k * (1.0 + 0.14 * beat(s));
-        readout = readout.child(col().size(30.0 * k, 34.0 * k).center().child(icon(&ui::HEART, size).color(tint)));
+    let mut readout = row().gap(6.0 * k).items_end();
+    if cfg.style != "bpm" {
+        readout = readout.child(trend(s, k, tint));
     }
-    let ink = if with_heart { Color::WHITE } else { tint };
-    readout = readout.child(label(&number, 32.0 * k, 700.0, ink));
+    readout = readout.child(label(&number, 32.0 * k, 700.0, tint));
     if cfg.show_unit {
-        readout = readout.child(label(&t("hr.unit"), 13.0 * k, 600.0, Color::WHITE.alpha(0.7)).pb(5.0 * k));
+        readout = readout.child(label(&t("hr.unit"), 13.0 * k, 600.0, tint).pb(5.0 * k));
     }
-    let mut pill = row().key("heart-pill").padding(10.0 * k).px(14.0 * k).radius(16.0 * k).continuous_corners().child(readout);
-    if cfg.background || !cfg.locked {
-        pill = pill.fill(Color::BLACK.alpha(0.55));
-    }
+    let mut pill = row().key("heart-pill").padding(10.0 * k).px(6.0 * k).radius(16.0 * k).continuous_corners().child(readout);
     if !cfg.locked {
         pill = pill.border(2.0, ui::blue()).cursor(Cursor::Move).hit().on_drag(drag);
     }
@@ -343,7 +370,10 @@ fn scene(s: &mut HeartState, bpm: Option<u8>, f: impl FnOnce(&mut HeartOverlay))
 
 /// `--window "wair-pods heart" --scene <name>`.
 pub const SCENES: &[Scene] = &[
-    ("heart", |s| scene(s, Some(72), |_| {})),
+    ("heart", |s| {
+        scene(s, Some(72), |_| {});
+        s.trend.extend([68,68,69,70,70,71,73,74,75,74,73,71,70,70,69,70,72,74,76,78,79,78,76,75,74,73,71,70,71,72]);
+    }),
     ("bpm", |s| scene(s, Some(128), |c| {
         c.style = "bpm".into();
         c.color_mode = "zones".into();
@@ -356,6 +386,15 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trend_retains_repeated_samples_and_drops_oldest() {
+        let mut s = HeartState::default();
+        s.push(90);
+        for _ in 0..SAMPLES { s.push(75); }
+        assert_eq!(s.trend.len(), SAMPLES);
+        assert!(s.trend.iter().all(|&b| b == 75));
+    }
 
     fn screen(id: u64, position: (i32, i32), size: (u32, u32), scale: f64) -> Display {
         Display { id: Some(rune::DisplayId::from_raw(id)), name: None, position, size, scale, primary: id == 1 }

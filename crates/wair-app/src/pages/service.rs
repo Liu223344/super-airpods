@@ -3,7 +3,7 @@
 
 use rune::{Align, El, TextStyle, Tx, col, icon, row, text};
 
-use super::{group_with, texts};
+use super::texts;
 use crate::backend::ServiceView;
 use crate::i18n::{t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
@@ -95,7 +95,7 @@ pub fn update_note(service: &ServiceView, p: &Pal) -> Option<El> {
 
 /// The Windows page's Updates group: the version with its status and Check or Update now, and
 /// the manual installation policy.
-pub fn update_group(service: &ServiceView, p: &Pal) -> Option<El> {
+pub fn update_rows(service: &ServiceView) -> Vec<El> {
     let u = &service.update;
     let busy = service.update_busy();
     let available = !u.available.is_empty();
@@ -124,5 +124,5 @@ pub fn update_group(service: &ServiceView, p: &Pal) -> Option<El> {
         .child(button);
     let policy = row().key("update-policy").w_full().px(16.0).py(11.0)
         .child(texts("Liu223344/super-airpods", Some(&t("update.manualDesc"))));
-    group_with("updates", Some(label(&t("update.title"), 13.0, 600.0, p.label2).px(16.0)), vec![version, policy], p)
+    vec![version, policy]
 }

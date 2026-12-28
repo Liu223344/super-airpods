@@ -3,6 +3,9 @@ use rune::{Color, El, Shape, canvas_with, col, el, icon, row};
 use super::{Pal, State, label, surface, t, ui};
 use crate::history::{self, Day, Reading};
 
+const DAY: u32 = 24 * 60 * 60;
+const SPANS: [u32; 14] = [DAY, 43200, 21600, 10800, 3600, 1800, 900, 600, 300, 120, 60, 30, 15, 10];
+const FOLLOW_ZOOM: usize = 8; // Five minutes when starting from the full day.
 const PAGE: usize = 6;
 const GAP: u32 = 60;
 const PAD: f32 = 6.;
@@ -11,7 +14,11 @@ const PAD: f32 = 6.;
 pub struct Timeline {
     pub demo: bool,
     date: u32,
-    cursor: Option<usize>,
+    cursor: Option<Reading>,
+    zoom: usize,
+    following: bool,
+    focus: Option<u32>,
+    dragging: bool,
     skip: usize,
 }
 
@@ -30,7 +37,7 @@ fn arrow(key: &str, previous: bool, enabled: bool, act: impl Fn(&mut State) + 's
 fn navigate(key: &str, previous: bool, date: Option<u32>) -> El {
     arrow(key, previous, date.is_some(), move |s| {
         s.timeline.date = date.unwrap_or_default();
-        s.timeline.cursor = None;
+        s.timeline.reset_chart();
         s.timeline.skip = 0;
     })
 }
@@ -42,14 +49,65 @@ fn nearest(samples: &[Reading], second: u32) -> usize {
     else { i }
 }
 
-fn choose(s: &mut State, x: f32, w: f32, data: &[Reading]) {
-    let f = ((x-PAD)/(w-2.*PAD).max(1.)).clamp(0.,1.);
-    let second = data[0].second + (f*(data.last().unwrap().second-data[0].second) as f32).round() as u32;
-    s.timeline.cursor = Some(nearest(data, second));
+impl Timeline {
+    pub fn reset_chart(&mut self) {
+        self.cursor = None;
+        self.zoom = 0;
+        self.following = false;
+        self.focus = None;
+        self.dragging = false;
+    }
+
+    fn pan(&mut self, center: u32) {
+        self.following = false;
+        self.cursor = None;
+        self.focus = Some(center);
+    }
+
+    fn toggle_follow(&mut self, newest: u32) {
+        if self.following {
+            let (a, b) = self.window(newest);
+            self.pan(b - (b - a) / 2);
+        } else {
+            if self.zoom == 0 { self.zoom = FOLLOW_ZOOM; }
+            self.date = 0;
+            self.skip = 0;
+            self.focus = None;
+            self.cursor = None;
+            self.following = true;
+        }
+    }
+
+    fn window(&self, newest: u32) -> (u32, u32) {
+        let width = SPANS[self.zoom];
+        if self.following {
+            let end = newest.clamp(width, DAY);
+            return (end - width, end);
+        }
+        let center = self.focus.unwrap_or(newest);
+        let end = (center + width / 2).clamp(width, DAY);
+        (end - width, end)
+    }
+}
+
+fn fraction(second: u32, a: u32, b: u32) -> f32 {
+    if a == b { 0.5 } else { (second - a) as f32 / (b - a) as f32 }
+}
+
+fn inspect(x: f32, w: f32, data: &[Reading], a: u32, b: u32) -> Option<Reading> {
+    if data.is_empty() { return None; }
+    let width = (w - 2. * PAD).max(1.);
+    let f = ((x - PAD) / width).clamp(0., 1.);
+    let second = a + (f * (b - a) as f32).round() as u32;
+    let r = data[nearest(data, second)];
+    // Do not report a distant reading in an unrecorded stretch of the day.
+    let distance = (x - PAD - fraction(r.second, a, b) * width).abs();
+    (distance <= 12. || r.second.abs_diff(second) <= GAP / 2).then_some(r)
 }
 
 /// Keep the extrema in each horizontal bucket, in time order. The list retains all samples.
 fn series(data: &[Reading]) -> Vec<Vec<Reading>> {
+    if data.is_empty() { return Vec::new(); }
     let start = data[0].second;
     let span = (data.last().unwrap().second-start).max(1);
     let mut lines = Vec::new();
@@ -76,19 +134,22 @@ fn series(data: &[Reading]) -> Vec<Vec<Reading>> {
     lines
 }
 
-fn chart(day: &Day, point: Reading, low: u8, high: u8, p: &Pal) -> El {
+fn chart(day: &Day, tl: &Timeline, low: u8, high: u8, p: &Pal) -> El {
     let data = day.samples.clone();
-    let a = data[0].second;
-    let b = data.last().unwrap().second;
+    let newest = data.last().unwrap().second;
+    let (a, b) = tl.window(newest);
+    let visible = data.partition_point(|r| r.second < a)..data.partition_point(|r| r.second <= b);
+    let point = tl.cursor.filter(|r| (a..=b).contains(&r.second));
     let floor = (low as i32-5)/10*10;
     let ceiling = ((high as i32+14)/10*10).max(floor+20);
-    let lines = series(&data);
+    let lines = series(&data[visible.clone()]);
+    let empty = lines.is_empty();
     let ink = ui::ink();
     let panel = p.cell;
     let plot = canvas_with(move |[w, h], _| {
         let mut shape = Shape::new();
         let xy = |r: Reading| {
-            let t = if a==b { 0.5 } else { (r.second-a) as f32/(b-a) as f32 };
+            let t = fraction(r.second, a, b);
             let y = (ceiling-r.bpm as i32) as f32/(ceiling-floor) as f32;
             [PAD+t*(w-2.*PAD), PAD+y*(h-2.*PAD)]
         };
@@ -102,22 +163,111 @@ fn chart(day: &Day, point: Reading, low: u8, high: u8, p: &Pal) -> El {
             if pts.len()==1 { shape=dot(shape,pts[0],5.,rose()); }
             else { shape=shape.stroke(pts,2.2,rose()); }
         }
-        let at = xy(point);
-        shape=shape.stroke([[at[0],PAD],[at[0],h-PAD]],1.,rose().alpha(0.5));
-        dot(dot(shape,at,11.,rose()),at,5.5,panel)
-    }).key("history-plot").h(170.).grow(1.).min_w(0.).hit()
-        .on_pointer_move_local({
-            let data=data.clone();
-            move |s: &mut State, event, _| choose(s,event.x,event.w,&data)
+        if let Some(r) = point {
+            let at = xy(r);
+            shape = shape.stroke([[at[0],PAD],[at[0],h-PAD]],1.,rose().alpha(0.65));
+            shape = dot(dot(shape,at,10.,rose()),at,5.,panel);
+        }
+        shape
+    }).key("history-curve").w_full().h(170.);
+    let mut plot = col().key("history-plot").h(170.).grow(1.).min_w(0.).hit()
+        .on_pointer_move_local(move |s: &mut State, event, tx| {
+            if !s.timeline.dragging {
+                s.timeline.cursor = inspect(event.x, event.w, &data[visible.clone()], a, b);
+                tx.instant();
+            }
         })
-        .on_drag(move |s: &mut State, d, _| choose(s,d.x,d.w,&data));
+        .on_hover_change(|s: &mut State, inside, tx| {
+            if !inside { s.timeline.cursor = None; tx.instant(); }
+        })
+        .child(plot);
+    if empty {
+        plot = plot.child(row().absolute(0., 66.).w_full().center()
+            .child(label(&t("history.gap"), 12., 500., p.label2).px(8.).py(5.).fill(panel)));
+    }
+    if b - a < DAY {
+        plot = plot.on_drag(move |s: &mut State, d, tx| {
+            let tl = &mut s.timeline;
+            tx.instant();
+            tl.cursor = None;
+            if d.phase == rune::Phase::Down {
+                tl.dragging = true;
+                d.set_data_xy([d.x, b as f32]);
+            }
+            let [start, end] = d.data_xy();
+            let shift = (start - d.x) * (b - a) as f32 / (d.w - 2. * PAD).max(1.);
+            let right = (end + if d.cancelled() { 0. } else { shift }).round() as u32;
+            tl.pan(right.clamp(b - a, DAY) - (b - a) / 2);
+            if d.phase == rune::Phase::Up { tl.dragging = false; }
+        });
+    }
+    if let Some(r) = point {
+        let f = fraction(r.second, a, b);
+        let top = if 2 * i32::from(r.bpm) > ceiling + floor { 109. } else { 5. };
+        let room = |v: f32| el().flex_basis(0.).grow(v);
+        let tip = col().px(10.).py(6.).gap(1.).items_center().radius(9.)
+            .fill(rose()).box_shadow(rune::Shadow::core_animation(0., 2., 5., p.shadow))
+            .child(label(&clock(r.second),11.,620.,Color::BLACK))
+            .child(label(&format!("{} {}",r.bpm,t("hr.unit")),14.,720.,Color::BLACK));
+        plot = plot.child(row().key("history-tip").absolute(0.,top).w_full()
+            .child(room(f)).child(tip).child(room(1.-f)));
+    }
     let axis = col().w(30.).h(170.)
         .child(label(&ceiling.to_string(),11.,500.,p.label2)).child(space())
         .child(label(&((ceiling+floor)/2).to_string(),11.,500.,p.label2)).child(space())
         .child(label(&floor.to_string(),11.,500.,p.label2));
-    let mut times = row().w_full().pr(34.).child(label(&clock(a),11.,480.,p.label2));
-    if b > a { times=times.child(space()).child(label(&clock(b),11.,480.,p.label2)); }
-    col().w_full().gap(3.).child(row().w_full().gap(4.).child(plot).child(axis)).child(times)
+    let mut times = row().w_full().pr(34.);
+    if b - a == DAY {
+        for hour in [0, 6, 12, 18, 24] {
+            if hour != 0 { times = times.child(space()); }
+            times = times.child(label(&format!("{hour:02}:00"),11.,480.,p.label2));
+        }
+    } else {
+        times = times.child(label(&clock(a),11.,480.,p.label2)).child(space())
+            .child(label(&clock(b),11.,480.,p.label2));
+    }
+    let mut graph = col().w_full().gap(3.).child(row().w_full().gap(4.).child(plot).child(axis)).child(times);
+    let (glyph, action) = if tl.following {
+        (&ui::FOLLOW_PAUSE, "history.pause")
+    } else {
+        (&ui::FOLLOW_PLAY, "history.play")
+    };
+    let follow = row().key("history-follow").size(32.,28.).center().radius(10.)
+        .role("button").label(t(action)).hover_fill(ui::fill())
+        .child(icon(glyph,20.).color(if tl.following { ui::blue() } else { ui::ink() }))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
+            s.timeline.toggle_follow(newest);
+        });
+    graph = graph.child(row().w_full().center().child(follow));
+    let width = b - a;
+    let control = |plus: bool, enabled: bool| {
+        let (key, glyph, mark) = if plus { ("zoom-in", &ui::PLUS, "+") } else { ("zoom-out", &ui::MINUS, "−") };
+        let button = row().key(key).size(28.,28.).center().radius(14.).role("button")
+            .label(format!("{} {mark}", t("history.zoom")))
+            .child(icon(glyph, 17.).color(ui::ink().alpha(0.8)));
+        if !enabled { return button.disabled(true).opacity(0.32); }
+        button.hover_fill(ui::fill()).on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
+            let tl = &mut s.timeline;
+            tl.cursor = None;
+            if tl.zoom == 0 { tl.focus = Some(newest); }
+            tl.zoom = if plus { tl.zoom + 1 } else { tl.zoom - 1 };
+            if tl.zoom == 0 { tl.reset_chart(); }
+        })
+    };
+    let travel = DAY - width;
+    let position = if travel == 0 { 1 } else { a as i32 };
+    let bar = super::slider("history-time", &t("history.zoom"), position,
+        super::Range { min: 0, max: travel.max(1) as i32, step: 1 }, move |s: &mut State, value, _| {
+            if travel == 0 { return; }
+            s.timeline.cursor = None;
+            s.timeline.pan(value as u32 + width - width / 2);
+        });
+    let bar = if travel == 0 { bar.disabled(true).opacity(0.7) } else { bar };
+    graph = graph.child(row().w_full().center_y().gap(8.).pt(4.)
+        .child(control(false, tl.zoom > 0)).child(bar).child(control(true, width > 10)));
+    graph
 }
 
 pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
@@ -142,22 +292,17 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
             .child(label(&t("history.start"),14.,470.,p.label2).wrap()));
     } else {
         let n = data.len();
-        let sel = tl.cursor.filter(|i| *i<n).unwrap_or(n-1);
-        let point = data[sel];
+        let (latest_date, latest) = day.latest.unwrap_or((day.date, data[n-1]));
         let low=data.iter().map(|r|r.bpm).min().unwrap();
         let high=data.iter().map(|r|r.bpm).max().unwrap();
         let avg=(data.iter().map(|r|u64::from(r.bpm)).sum::<u64>() as f64/n as f64).round() as u8;
         let heading = row().w_full().center_y().gap(7.)
             .child(icon(&ui::HEART,18.).color(rose()))
-            .child(label(&t(if tl.cursor.is_none() {"history.latest"} else {"history.selected"}),14.,620.,rose()))
-            .child(space()).child(label(&format!("{}  {}",date_text(day.date),clock(point.second)),12.,500.,p.label2));
+            .child(label(&t("history.live"),14.,620.,rose()))
+            .child(space()).child(label(&format!("{}  {}",date_text(latest_date),clock(latest.second)),12.,500.,p.label2));
         let value = row().w_full().center_y().gap(7.)
-            .child(label(&point.bpm.to_string(),36.,720.,ui::ink()))
-            .child(label(&t("hr.unit"),13.,560.,p.label2))
-            .child(space())
-            .children(tl.cursor.map(|_| row().key("latest").px(10.).py(6.).radius(14.).fill(rose().alpha(0.12))
-                .role("button").label(t("history.latest")).on_press(|s:&mut State| {s.timeline.cursor=None; s.timeline.skip=0;})
-                .child(label(&t("history.latest"),12.,600.,rose()))));
+            .child(label(&latest.bpm.to_string(),36.,720.,ui::ink()))
+            .child(label(&t("hr.unit"),13.,560.,p.label2));
         let mut stats=row().w_full();
         for (key,num) in [("history.min",low),("history.avg",avg),("history.max",high)] {
             stats=stats.child(col().grow(1.).flex_basis(0.).items_center().gap(3.)
@@ -165,8 +310,8 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
                 .child(label(&num.to_string(),19.,660.,ui::ink())));
         }
         out.push(surface(col().w_full().padding(16.).gap(12.),18.,p)
-            .child(heading).child(value).child(chart(&day,point,low,high,p))
-            .child(el().w_full().h(0.5).fill(p.sep)).child(stats));
+            .child(heading).child(value).child(chart(&day,tl,low,high,p))
+            .child(stats));
         let skip=tl.skip.min(n-1);
         let mut list=surface(col().w_full().px(16.).py(10.),16.,p);
         let header=row().w_full().center_y().gap(8.)
@@ -177,10 +322,13 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
         list=list.child(header);
         for i in (0..n).rev().skip(skip).take(PAGE) {
             let r=data[i];
-            let tint=if i==sel {rose()} else {ui::ink()};
+            let tint=if tl.cursor==Some(r) {rose()} else {ui::ink()};
             list=list.child(row().key(format!("reading-{i}")).w_full().h(39.).center_y().gap(7.)
-                .role("button").label(format!("{} {}",clock(r.second),r.bpm))
-                .on_press(move |s:&mut State|s.timeline.cursor=Some(i))
+                .on_hover_change(move |s: &mut State, inside, tx| {
+                    if inside { s.timeline.cursor = Some(r); }
+                    else if s.timeline.cursor == Some(r) { s.timeline.cursor = None; }
+                    tx.instant();
+                })
                 .child(label(&clock(r.second),14.,500.,tint)).child(space())
                 .child(label(&r.bpm.to_string(),15.,620.,tint)).child(label(&t("hr.unit"),12.,500.,p.label2)));
         }
@@ -193,6 +341,47 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn follow_tracks_new_samples_until_paused_or_panned() {
+        let mut tl = Timeline { date: 20261226, ..Default::default() };
+        tl.toggle_follow(500);
+        assert_eq!(tl.date, 0);
+        assert_eq!(tl.window(500), (200, 500));
+        assert_eq!(tl.window(501), (201, 501));
+        tl.toggle_follow(501);
+        assert_eq!(tl.window(600), (201, 501));
+        tl.toggle_follow(600);
+        assert_eq!(tl.window(600), (300, 600));
+        tl.pan(200);
+        assert!(!tl.following);
+        assert_eq!(tl.window(601), (50, 350));
+        tl.toggle_follow(3);
+        assert_eq!(tl.window(3), (0, 300));
+    }
+
+    #[test]
+    fn zoom_and_hover_are_independent_of_the_latest_reading() {
+        let mut tl = Timeline::default();
+        assert_eq!(tl.window(20100), (0, DAY));
+        assert_eq!(tl.window(86399), (0, DAY));
+        assert_eq!(clock(DAY), "24:00:00");
+        tl.zoom = 1;
+        assert_eq!(tl.window(85000), (43200, DAY));
+        tl.zoom = 13;
+        assert_eq!(tl.window(20100), (20095, 20105));
+        tl.focus = Some(0);
+        assert_eq!(tl.window(20100), (0, 10));
+        tl.focus = Some(DAY);
+        assert_eq!(tl.window(20100), (DAY - 10, DAY));
+        let readings = [Reading{second:100,bpm:70},Reading{second:20100,bpm:90}];
+        assert_eq!(inspect(PAD, 300., &readings, 100, 20100), Some(readings[0]));
+        assert_eq!(inspect(150., 300., &readings, 100, 20100), None);
+        assert_eq!(inspect(294., 300., &readings, 100, 20100), Some(readings[1]));
+        assert!(series(&[]).is_empty());
+        tl.reset_chart();
+        assert_eq!(tl.window(20100), (0, DAY));
+    }
+
     #[test]
     fn chart_preserves_first_point_gaps_and_extrema() {
         let mut d: Vec<_>=(0..5000).map(|second|Reading {second,bpm:80}).collect();

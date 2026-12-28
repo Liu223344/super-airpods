@@ -16,6 +16,8 @@ pub struct Reading {
 #[derive(Clone, Default)]
 pub struct Day {
     pub date: u32,
+    /// Latest recorded measurement, independent of the date being browsed.
+    pub latest: Option<(u32, Reading)>,
     pub previous: Option<u32>,
     pub next: Option<u32>,
     pub samples: Arc<Vec<Reading>>,
@@ -63,13 +65,13 @@ fn measurement(frame: &[u8]) -> Option<u8> {
     wair_core::aap::parse_heart_rate(frame).map(|(bpm, _)| bpm)
 }
 
-pub fn record(frame: &[u8]) {
-    if let Some(bpm) = measurement(frame)
-        && let Some(tx) = RECORDER.get()
-    {
+pub fn record(frame: &[u8]) -> Option<u8> {
+    let bpm = measurement(frame)?;
+    if let Some(tx) = RECORDER.get() {
         let (date, second) = local_stamp();
         let _ = tx.send(Message::Add(date, Reading { second, bpm }));
     }
+    Some(bpm)
 }
 
 /// Ask the worker for one day. Zero follows the latest available day.
@@ -120,7 +122,14 @@ impl Archive {
                 Err(_) => d.failed = true,
             }
         }
-        *view().lock().unwrap_or_else(|e| e.into_inner()) = d;
+        let mut current = view().lock().unwrap_or_else(|e| e.into_inner());
+        d.latest = current.latest;
+        if let Some(&last) = d.samples.last()
+            && d.latest.is_none_or(|(day, r)| (date, last.second) >= (day, r.second))
+        {
+            d.latest = Some((date, last));
+        }
+        *current = d;
     }
 
     fn neighbors(&self, d: &mut Day) {
@@ -131,6 +140,7 @@ impl Archive {
     fn add(&mut self, date: u32, reading: Reading) {
         let result = append(&self.file(date), reading);
         let mut d = view().lock().unwrap_or_else(|e| e.into_inner());
+        d.latest = Some((date, reading));
         if let Err(e) = result {
             log::warn!("heart history write failed: {}", e.kind());
             d.failed = true;
@@ -227,6 +237,13 @@ mod tests {
         assert_eq!(previous.next, Some(20261229));
         assert_eq!(previous.samples.len(), 2);
         assert!(previous.failed);
+        assert_eq!(previous.latest, Some((20261229, Reading { second: 2, bpm: 79 })));
+        let fresh = Reading { second: 3, bpm: 77 };
+        let mut restarted = restarted;
+        restarted.add(20261229, fresh);
+        let earlier = view().lock().unwrap().clone();
+        assert_eq!(earlier.latest, Some((20261229, fresh)));
+        assert_eq!(earlier.samples, previous.samples);
         fs::remove_file(next).unwrap();
         fs::remove_file(p).unwrap();
         fs::remove_dir(dir).unwrap();

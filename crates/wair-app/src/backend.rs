@@ -492,8 +492,8 @@ impl Core {
     fn on_event(&self, e: AppEvent) {
         match e {
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
-                if let Event::Packet(frame) = &e {
-                    crate::history::record(frame);
+                if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame) {
+                    crate::heart_overlay::sample(a, bpm);
                 }
                 if let Some(m) = self.media() {
                     m.session_audio(a, &e);

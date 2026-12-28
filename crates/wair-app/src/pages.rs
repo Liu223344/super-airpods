@@ -7,7 +7,7 @@
 use rune::tok::motion;
 use rune::{Align, Color, Drag, El, Phase, Shadow, TextStyle, Tx, col, el, icon, row, text};
 
-use crate::backend::{Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs, ServiceView};
+use crate::backend::{Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs};
 use crate::i18n::{self, t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
@@ -125,7 +125,7 @@ fn choice_row(key: &str, title: &str, desc: &str, names: &[String], at: Option<u
 fn nav_row(key: &str, title: &str, desc: Option<&str>, to: Page) -> El {
     row().key(key.to_string()).w_full().min_h(48.0).px(16.0).py(11.0).gap(12.0).center_y()
         .hover_fill(ui::ink().alpha(0.04)).role("link").label(title)
-        .on_press(move |s: &mut State| s.page = to)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.navigate(to, tx))
         .child(texts(title, desc))
         .child(icon(&ui::CHEVRON, 14.0).color(ui::ink().alpha(0.3)))
 }
@@ -370,10 +370,9 @@ fn feature_row(live: &Live, f: Feature, cap: u32, title: &str, desc: &str) -> Op
 
 /// The feature switches; `max` picks the AirPods Max wording.
 pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
-    let mut rows: Vec<El> = FEATURES.iter()
+    let rows: Vec<El> = FEATURES.iter()
         .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc }))
         .collect();
-    rows.extend(heart_rate_rows(live));
     group("features", Some("features.title"), rows, p)
 }
 
@@ -693,16 +692,33 @@ fn tone(s: &mut State, delta: i16) {
 
 // ---- Windows settings -------------------------------------------------------------------------
 
-/// The pair's settings (Hands-Free, low audio and mic latency, HD voice) and the app's own: mic
-/// modes, the mixer, start with Windows, the case card, language. The hotkeys page comes later.
-pub fn windows(pair: Option<&Pair>, prefs: &Prefs, service: &ServiceView, p: &Pal) -> Vec<El> {
-    let mut out = Vec::new();
+/// Each category keeps its own disclosure state across page navigation.
+fn section(s: &State, key: &'static str, title: &str, detail: &str, glyph: &'static rune::Icon, rows: Vec<El>, p: &Pal) -> El {
+    let open = s.open_settings.contains(key);
+    let color = if key == "heart" { Color::srgb_u8(255, 59, 92) } else { blue() };
+    let header = row().key(format!("toggle-{key}")).w_full().min_h(58.0).px(14.0).py(11.0).gap(12.0).center_y()
+        .hover_fill(ui::ink().alpha(0.04)).role("button").label(title)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            if !s.open_settings.remove(key) { s.open_settings.insert(key); }
+        })
+        .child(row().size(32.0, 32.0).radius(9.0).center().fill(color.alpha(0.12))
+            .child(icon(glyph, 20.0).color(color)))
+        .child(texts(title, (!open && !detail.is_empty()).then_some(detail)))
+        .child(icon(if open { &ui::COLLAPSE } else { &ui::EXPAND }, 16.0).color(p.label2));
+    let mut body = vec![header];
+    if open { body.extend(rows); }
+    group(key, None, body, p).unwrap()
+}
+
+pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> Vec<El> {
+    let (prefs, service) = (&s.snap.prefs, &s.snap.service);
+    let mut out = col().key("settings-sections").w_full().gap(10.0);
+    let mut audio = Vec::new();
     // Limited mode: no mic through wair-pods and no Hands-Free switching (both need AAP).
     let limited = service.adapter_unsupported();
     if let Some(d) = pair.filter(|_| limited) {
-        out.extend(group("pair-settings", None, vec![low_latency_row(d)], p).map(|g| {
-            col().key("pair-group").w_full().gap(8.0).child(label(&d.name, 13.0, 600.0, ui::ink().alpha(0.6)).px(6.0)).child(g)
-        }));
+        audio.push(low_latency_row(d));
     } else if let Some(d) = pair {
         let address = d.address;
         let off = d.hands_free_off;
@@ -729,10 +745,22 @@ pub fn windows(pair: Option<&Pair>, prefs: &Prefs, service: &ServiceView, p: &Pa
                 c.set_hd_voice(a, on);
             }));
         }
-        out.extend(group("pair-settings", None, rows, p).map(|g| {
-            col().key("pair-group").w_full().gap(8.0).child(label(&d.name, 13.0, 600.0, ui::ink().alpha(0.6)).px(6.0)).child(g)
-        }));
+        audio.extend(rows);
     }
+    if !limited {
+        audio.push(nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes));
+    }
+    audio.push(nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer));
+
+    let mut heart = Vec::new();
+    let supported = !limited && (pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE))
+        || live.is_some_and(|l| l.caps.has(Capabilities::HEART_RATE)));
+    if supported && let Some(live) = live { heart.extend(heart_rate_rows(live)); }
+    heart.push(nav_row("history-link", &t("history.title"), Some(&t("history.link")), Page::History));
+    if supported { heart.extend(heart_overlay_rows(&prefs.heart_overlay)); }
+    let detail = if supported { t("settings.heartHint") } else { t("history.title") };
+    out = out.child(section(s, "heart", &t("features.heartRate"), &detail, &ui::HEART, heart, p))
+        .child(section(s, "audio", &t("settings.audio"), &pair.map_or_else(|| t("mixer.title"), |d| d.name.clone()), &ui::HEADPHONES, audio, p));
 
     let startup = prefs.startup;
     let case_popup = prefs.case_popup;
@@ -741,10 +769,7 @@ pub fn windows(pair: Option<&Pair>, prefs: &Prefs, service: &ServiceView, p: &Pa
         .into_iter()
         .find(|l| l.code == prefs.language)
         .map_or_else(|| t("lang.sameAsWindows"), |l| l.name);
-    let mut rows = vec![
-        nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes),
-        nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer),
-        nav_row("to-hotkeys", &t("hotkeys.title"), Some(&t(if limited { "hotkeys.descLimited" } else { "hotkeys.desc" })), Page::Hotkeys),
+    let connection = vec![
         switch_row("startup", &t("windows.startup"), Some(&t("windows.startupDesc")), startup, move |s| {
             s.snap.prefs.startup = !startup;
             command(move |c| c.set_startup(!startup));
@@ -758,22 +783,17 @@ pub fn windows(pair: Option<&Pair>, prefs: &Prefs, service: &ServiceView, p: &Pa
             s.snap.prefs.connect_on_open = !connect_on_open;
             command(move |c| c.set_connect_on_open(!connect_on_open));
         }),
+    ];
+    let appearance = vec![
         choice_row("theme", &t("windows.theme"), &t("windows.themeDesc"), &names(&["windows.themeLight", "windows.themeDark", "windows.themeAuto"]),
             THEMES.iter().position(|&th| th == prefs.theme).or(Some(2)), pick_theme),
         nav_row("to-language", &t("lang.title"), Some(&language), Page::Language),
+        nav_row("to-hotkeys", &t("hotkeys.title"), Some(&t(if limited { "hotkeys.descLimited" } else { "hotkeys.desc" })), Page::Hotkeys),
     ];
-    if limited {
-        rows.remove(0);
-    }
-    out.extend(group("app-settings", Some("app.name"), rows, p));
-    if !limited && pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE)) {
-        out.extend(group("heart-overlay", Some("overlay.group"), heart_overlay_rows(&prefs.heart_overlay), p));
-    }
-    out.extend(group("heart-history", None, vec![nav_row(
-        "history-link", &t("history.title"), Some(&t("history.link")), Page::History,
-    )], p));
-    out.extend(service::update_group(service, p));
-    out
+    out = out.child(section(s, "connection", &t("settings.connection"), &t("settings.connectionHint"), &ui::POWER, connection, p))
+        .child(section(s, "appearance", &t("settings.appearance"), &t("settings.appearanceHint"), &ui::MIXER, appearance, p))
+        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service), p));
+    vec![out]
 }
 
 /// Low audio latency: the keep-alive holds Windows' sound stream to the pair open. Changes only
@@ -1050,15 +1070,16 @@ pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
 /// The heart-rate overlay: on or off, then its look, size and place.
 fn heart_overlay_rows(h: &HeartOverlay) -> Vec<El> {
     let on = h.enabled;
-    let mut rows = vec![switch_row("heart-overlay-on", &t("overlay.title"), Some(&t("overlay.desc")), on, move |s| {
+    let overlay = switch_row("heart-overlay-on", &t("overlay.title"), Some(&t("overlay.desc")), on, move |s| {
         set_heart(s, move |h| h.enabled = !on);
-    })];
+    });
+    let mut rows = vec![overlay];
     if on {
         let pinned = h.always_on_top;
         rows.push(switch_row("overlay-topmost", &t("overlay.topmost"), Some(&t("overlay.topmostDesc")), pinned, move |s| {
             set_heart(s, move |h| h.always_on_top = !pinned);
         }));
-        rows.push(choice_row("overlay-style", &t("overlay.style"), &t("overlay.styleDesc"), &names(&["overlay.styleHeart", "overlay.styleBpm"]),
+        rows.push(choice_row("overlay-style", &t("overlay.style"), &t("overlay.styleDesc"), &names(&["overlay.styleGraph", "overlay.styleBpm"]),
             Some(usize::from(h.style == "bpm")), pick_overlay_style));
         rows.push(choice_row("overlay-color", &t("overlay.color"), &t("overlay.colorDesc"), &names(&["overlay.colorFixed", "overlay.colorZones"]),
             Some(usize::from(h.color_mode == "zones")), pick_overlay_color));
@@ -1118,7 +1139,7 @@ fn pick_overlay_corner(s: &mut State, i: usize) {
 }
 
 fn pick_overlay_style(s: &mut State, i: usize) {
-    let style = if i == 1 { "bpm" } else { "heartBpm" };
+    let style = if i == 1 { "bpm" } else { "graph" };
     set_heart(s, move |h| h.style = style.into());
 }
 
@@ -1186,7 +1207,7 @@ pub fn legal_foot() -> El {
         .child(text(t("legal.footer")).font(TextStyle::new(11.5, 500.0)).color(ui::ink().alpha(0.5)).wrap().align(Align::Center))
         .child(row().key("legal-link").px(8.0).py(4.0).radius(8.0).hover_fill(ui::ink().alpha(0.05))
             .role("link").label(t("legal.link"))
-            .on_press(|s: &mut State| s.page = Page::Legal)
+            .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::Legal, tx))
             .child(label(&t("legal.link"), 12.0, 600.0, blue())))
 }
 
@@ -1282,11 +1303,11 @@ pub fn first_run(prefs: &Prefs, p: &Pal) -> Vec<El> {
         .child(text(t("legal.firstRunBody")).font(TextStyle::new(13.0, 500.0)).color(ui::ink().alpha(0.7)).wrap())
         .child(row().key("read-terms").pt(4.0)
             .child(ui::subtle("read-terms-button", &t("legal.readTerms"), p).w(220.0)
-                .on_press(|s: &mut State| s.page = Page::Legal)));
+                .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::Legal, tx))));
     let agree = ui::primary("agree", &t("firstRun.agree"), false)
-        .on_press(|s: &mut State| {
+        .on_press(|s: &mut State, tx: &mut Tx| {
             s.snap.prefs.first_run = false;
-            s.page = Page::Home;
+            s.navigate(Page::Home, tx);
             crate::turn_home();
             command(|c| c.finish_first_run());
         });
@@ -1327,7 +1348,7 @@ pub fn pair_picker(pairs: &[Pair], shown: u64, p: &Pal) -> Option<El> {
     });
     let add = row().key("pick-new").h(32.0).px(12.0).center().radius(16.0).hover_fill(ui::ink().alpha(0.05))
         .role("link").label(t("menu.pairNew"))
-        .on_press(|s: &mut State| s.page = Page::Pair)
+        .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::Pair, tx))
         .child(icon(&ui::PLUS, 14.0).color(blue()));
     Some(surface(row().key("pair-picker").w_full().padding(4.0).gap(4.0).center_y().wrap(), 12.0, p).children(chips).child(add))
 }
