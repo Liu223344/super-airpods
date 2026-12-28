@@ -18,6 +18,8 @@ use wair_audio::pipeline::MicStatus;
 use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK_PERCENT, MicMode, MicSide, StemModes};
 
 mod hotkeys_page;
+mod history_page;
+pub use history_page::{Timeline, history_page};
 mod service;
 
 pub use hotkeys_page::{Recording, hotkeys, stop as stop_recording};
@@ -767,6 +769,9 @@ pub fn windows(pair: Option<&Pair>, prefs: &Prefs, service: &ServiceView, p: &Pa
     if !limited && pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE)) {
         out.extend(group("heart-overlay", Some("overlay.group"), heart_overlay_rows(&prefs.heart_overlay), p));
     }
+    out.extend(group("heart-history", None, vec![nav_row(
+        "history-link", &t("history.title"), Some(&t("history.link")), Page::History,
+    )], p));
     out.extend(service::update_group(service, p));
     out
 }
@@ -1049,6 +1054,10 @@ fn heart_overlay_rows(h: &HeartOverlay) -> Vec<El> {
         set_heart(s, move |h| h.enabled = !on);
     })];
     if on {
+        let pinned = h.always_on_top;
+        rows.push(switch_row("overlay-topmost", &t("overlay.topmost"), Some(&t("overlay.topmostDesc")), pinned, move |s| {
+            set_heart(s, move |h| h.always_on_top = !pinned);
+        }));
         rows.push(choice_row("overlay-style", &t("overlay.style"), &t("overlay.styleDesc"), &names(&["overlay.styleHeart", "overlay.styleBpm"]),
             Some(usize::from(h.style == "bpm")), pick_overlay_style));
         rows.push(choice_row("overlay-color", &t("overlay.color"), &t("overlay.colorDesc"), &names(&["overlay.colorFixed", "overlay.colorZones"]),

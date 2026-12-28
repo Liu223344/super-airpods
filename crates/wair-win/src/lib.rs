@@ -31,6 +31,7 @@ pub mod console;
 mod com;
 pub mod default_output;
 pub mod dpapi;
+pub mod heart_window;
 pub mod keyboard;
 pub mod language;
 pub mod link;

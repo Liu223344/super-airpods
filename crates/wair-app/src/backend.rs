@@ -399,12 +399,25 @@ fn profile_dir() -> Option<PathBuf> {
     Some(copy)
 }
 
+fn overlay_path() -> Option<PathBuf> {
+    Some(SettingsStore::default_dir()?.join("Super-AirPods").join("overlay.json"))
+}
+
 /// Starts the core; [`Core::subscribe`] then delivers its snapshots. Returns the settings'
 /// interface language ("system" or a code).
 pub fn start() -> io::Result<String> {
     let dir = profile_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
     log::info!("profile: {}", dir.display());
-    let store = SettingsStore::open(&dir, None, |b| wair_win::dpapi::unprotect(b).ok());
+    let mut store = SettingsStore::open(&dir, None, |b| wair_win::dpapi::unprotect(b).ok());
+    // Keep these preferences when the old app's profile is copied at startup.
+    if let Some(path) = overlay_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Ok((settings, _)) = wair_core::settings::Settings::from_json(&text)
+        && let Some(cfg) = settings.heart_overlay
+    {
+        store.settings.heart_overlay = Some(cfg);
+    }
+    crate::history::start();
     for w in &store.warnings {
         log::warn!("settings: {w}");
     }
@@ -479,6 +492,9 @@ impl Core {
     fn on_event(&self, e: AppEvent) {
         match e {
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
+                if let Event::Packet(frame) = &e {
+                    crate::history::record(frame);
+                }
                 if let Some(m) = self.media() {
                     m.session_audio(a, &e);
                 }
@@ -1223,6 +1239,12 @@ impl Core {
         let mut cfg = self.profile.lock().settings.heart_overlay.clone().unwrap_or_default();
         f(&mut cfg);
         let cfg = cfg.normalized();
+        if let Some(path) = overlay_path() {
+            let settings = wair_core::settings::Settings { heart_overlay: Some(cfg.clone()), ..Default::default() };
+            if let Err(e) = wair_core::settings::write_atomic(&path, settings.to_json().as_bytes()) {
+                log::warn!("persistent heart overlay settings: {e}");
+            }
+        }
         if let Err(e) = self.profile.update(|store| {
             let changed = store.settings.heart_overlay.as_ref() != Some(&cfg);
             store.settings.heart_overlay = Some(cfg);
@@ -1458,6 +1480,7 @@ impl Core {
         if let Some(rt) = lock(&self.runtime).take() {
             rt.stop();
         }
+        crate::history::flush();
         // After the manager, so its last detach reached them: ducking restores the volume, the
         // keep-alive and the mixer stop.
         let media = lock(&self.media).take();

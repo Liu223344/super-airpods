@@ -216,6 +216,7 @@ pub struct HeartOverlay {
     pub enabled: bool,
     /// Clicks pass through. Unlocked, the readout can be dragged.
     pub locked: bool,
+    pub always_on_top: bool,
     /// Where it was dragged to, in physical pixels of the virtual screen; `None` is `corner`.
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -280,6 +281,7 @@ impl Default for HeartOverlay {
         Self {
             enabled: false,
             locked: true,
+            always_on_top: true,
             x: None,
             y: None,
             corner: "topRight".into(),
@@ -500,6 +502,7 @@ impl Reader {
         let h = HeartOverlay {
             enabled: self.bool(o, "enabled", d.enabled, at),
             locked: self.bool(o, "locked", d.locked, at),
+            always_on_top: self.bool(o, "alwaysOnTop", d.always_on_top, at),
             x: self.int(o, "x", at).and_then(|n| i32::try_from(n).ok()),
             y: self.int(o, "y", at).and_then(|n| i32::try_from(n).ok()),
             corner: self.string(o, "corner", &d.corner, at),
@@ -885,6 +888,7 @@ fn heart_overlay_json(h: &HeartOverlay) -> Value {
     Value::Object(Map::from_iter([
         ("enabled".into(), h.enabled.into()),
         ("locked".into(), h.locked.into()),
+        ("alwaysOnTop".into(), h.always_on_top.into()),
         ("x".into(), opt(h.x)),
         ("y".into(), opt(h.y)),
         ("corner".into(), h.corner.clone().into()),

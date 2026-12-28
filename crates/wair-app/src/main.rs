@@ -26,6 +26,7 @@ mod backend;
 mod case_popup;
 mod external;
 mod heart_overlay;
+mod history;
 mod hotkeys;
 mod i18n;
 mod logging;
@@ -86,6 +87,7 @@ enum Page {
     MicModes,
     Enhancement,
     Hotkeys,
+    History,
 }
 
 impl Page {
@@ -94,6 +96,7 @@ impl Page {
             Page::Home => None,
             Page::Controls => Some("controls.title"),
             Page::Hearing => Some("hearing.title"),
+            Page::History => Some("history.title"),
             Page::Windows => Some("windows.title"),
             Page::Language => Some("lang.title"),
             Page::Legal => Some("legal.title"),
@@ -108,7 +111,7 @@ impl Page {
     /// Where back goes.
     fn parent(self) -> Page {
         match self {
-            Page::Language | Page::Mixer | Page::MicModes | Page::Hotkeys => Page::Windows,
+            Page::Language | Page::Mixer | Page::MicModes | Page::Hotkeys | Page::History => Page::Windows,
             _ => Page::Home,
         }
     }
@@ -120,6 +123,7 @@ impl Page {
 }
 
 struct State {
+    timeline: pages::Timeline,
     spinner_time: f64,
     snap: Snapshot,
     page: Page,
@@ -139,6 +143,7 @@ struct State {
 
 fn state() -> State {
     State {
+        timeline: pages::Timeline::default(),
         spinner_time: 0.0,
         snap: Snapshot::default(),
         page: Page::Home,
@@ -456,6 +461,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Pair, ..) => content = content.children(pages::pair_guide(&p)),
         (Page::Controls, d, Some(live)) => content = content.children(pages::controls(live, d, &p)),
         (Page::Hearing, _, Some(live)) => content = content.children(pages::hearing(live, &p)),
+        (Page::History, ..) => content = content.children(pages::history_page(&s.timeline, &p)),
         (Page::Windows, d, _) => content = content.children(pages::windows(d, &s.snap.prefs, &s.snap.service, &p)),
         (Page::Hotkeys, ..) => content = content.children(pages::hotkeys(&s.snap.prefs, &s.snap.pairs, limited, s.recording, &p)),
         (Page::Language, ..) => content = content.children(pages::language(&s.snap.prefs, &p)),
@@ -572,9 +578,11 @@ fn demo_state() -> State {
         Some("micmodes") => Page::MicModes,
         Some("enhancement") => Page::Enhancement,
         Some("hotkeys") => Page::Hotkeys,
+        Some("history") => Page::History,
         _ => Page::Home,
     };
     let mut s = State { page, ..state_from(snap) };
+    s.timeline.demo = true;
     s.snap.prefs.first_run = args.iter().any(|a| a == "--first-run");
     // The heart-rate overlay switched on: its settings, and the overlay itself once one changes.
     s.snap.prefs.heart_overlay.enabled = args.iter().any(|a| a == "--heart");
@@ -1040,7 +1048,7 @@ fn main() {
     );
     osd::HANDLE.set(osd_overlay).ok();
     let heart = app.overlay(
-        OverlaySpec::new("wair-pods heart", heart_overlay::WINDOW, heart_overlay::view)
+        OverlaySpec::new(wair_win::heart_window::TITLE, heart_overlay::WINDOW, heart_overlay::view)
             .options(OverlayOptions {
                 display: DisplayTarget::Primary,
                 placement: Some(OverlayPlacement::Edge { edge: rune::ScreenEdge::Top, margin: heart_overlay::MARGIN, align: Align::End, inset: heart_overlay::MARGIN }),

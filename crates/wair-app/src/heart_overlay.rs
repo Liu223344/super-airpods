@@ -43,6 +43,7 @@ pub struct HeartState {
     placed: Option<Spot>,
     /// The screens weren't known yet: `poll` places it again.
     unplaced: bool,
+    next_level_check: Option<Instant>,
 }
 
 /// Where the window goes: the screen, the place on it, the size in points, and the readout's lean.
@@ -66,6 +67,7 @@ impl Default for HeartState {
             dragged: None,
             placed: None,
             unplaced: false,
+            next_level_check: None,
         }
     }
 }
@@ -222,6 +224,10 @@ pub fn follow(snap: &Snapshot) {
             // Unlocked, only the readout takes clicks; locked, nothing does.
             h.set_input(if cfg.locked { OverlayInput::None } else { OverlayInput::Regions });
         }
+        if want && (!s.shown || cfg.always_on_top != s.cfg.always_on_top || cfg.locked != s.cfg.locked) {
+            s.next_level_check = None;
+            tx.wake_after(Duration::ZERO);
+        }
         if want && !s.shown {
             h_fade(true);
         } else if !want && s.shown {
@@ -248,6 +254,18 @@ fn h_fade(show: bool) {
 
 /// Keeps the heart beating while shown, and places the window once the screens are known.
 pub fn poll(s: &mut HeartState, _: f64, tx: &mut Tx) -> bool {
+    if s.shown {
+        let now = Instant::now();
+        if s.next_level_check.is_none_or(|due| now >= due) {
+            wair_win::heart_window::apply_level(s.cfg.always_on_top);
+            // The first frame may precede native window creation.
+            let wait = if s.next_level_check.is_none() { FRAME } else { Duration::from_millis(400) };
+            s.next_level_check = Some(now + wait);
+        }
+        if let Some(due) = s.next_level_check {
+            tx.wake_after(due.saturating_duration_since(now));
+        }
+    }
     let moved = s.shown && s.unplaced && place(s);
     let beating = s.shown && s.cfg.pulse && s.bpm.is_some() && s.cfg.style != "bpm";
     if beating || s.shown && s.unplaced {
