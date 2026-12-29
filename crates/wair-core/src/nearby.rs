@@ -105,6 +105,8 @@ pub trait NearbyHost: Send + Sync + 'static {
     fn cipher(&self, key: &[u8; 16]) -> Option<Box<dyn BlockCipher + Send>>;
     /// Asks Windows to connect the pair's audio: the only place that pages the AirPods.
     fn connect_audio(&self, address: u64) -> io::Result<()>;
+    /// Refreshes a possibly missed link-up notification; changes arrive via link_changed.
+    fn recheck_link(&self, _address: u64) {}
     /// Switches the session to the pair (`ConnectionManager::connect`); blocks.
     fn attach(&self, address: u64) -> bool;
     /// The address of the attached session.
@@ -358,9 +360,23 @@ impl Nearby {
     }
 
     /// A session was attached (`ManagerEvent::Attached`).
-    pub fn attached(&self, _address: u64) {
-        lock(&self.shared.state).attaches += 1;
+    pub fn attached(&self, address: u64) {
+        let mut st = lock(&self.shared.state);
+        st.attaches += 1;
+        // The manager can finish retrying after an offer timed out. A real attach
+        // resolves that failure; a refresh of an already-up Windows link cannot.
+        let mut changed = false;
+        if let Some(pair) = st.pairs.get_mut(&address)
+            && pair.link_up
+            && let Some(offer) = &mut pair.offer
+            && offer.state == OfferState::Failed
+        {
+            offer.state = OfferState::Connected;
+            changed = true;
+        }
+        drop(st);
         self.shared.changed.notify_all();
+        if changed { self.shared.raise(Raise { offers: true, nearby: false }); }
     }
 
     /// The paired pairs or their keys changed (`ManagerEvent::DevicesChanged`, new keys).
@@ -464,18 +480,21 @@ impl Nearby {
     /// Connect or Retry: allow 10 s for the link, then at least 3 s to attach.
     /// A cancel stops the wait, but cannot undo a request Windows already accepted.
     pub fn connect(&self, address: u64) {
+        self.connect_if_offered(address, || false);
+    }
+
+    /// Claim an actionable offer under the state lock. False means the caller
+    /// should use the normal connection path (the offer disappeared or changed).
+    pub fn connect_if_offered(&self, address: u64, cancelled: impl FnOnce() -> bool) -> bool {
         let s = &self.shared;
         let id = CONNECTS.fetch_add(1, Ordering::Relaxed);
         {
             let mut st = lock(&s.state);
-            let Some(pair) = st.pairs.get_mut(&address) else {
-                log::info!("nearby: connect {}: ignored, no pair", mac::format(address));
-                return;
-            };
+            if st.stopped { return false; }
+            let Some(pair) = st.pairs.get_mut(&address) else { return false };
             let link_up = pair.link_up;
             let Some(offer) = pair.offer.as_mut().filter(|o| matches!(o.state, OfferState::Offer | OfferState::Failed)) else {
-                log::info!("nearby: connect {}: ignored, offer {:?}", mac::format(address), pair.offer.as_ref().map(|o| o.state));
-                return;
+                return false;
             };
             log::info!("nearby: connect {}: offer {:?} -> Connecting, link up {link_up}", mac::format(address), offer.state);
             offer.state = OfferState::Connecting;
@@ -483,6 +502,13 @@ impl Nearby {
             pair.connect = Some((id, link_up));
         }
         s.raise(Raise { offers: true, nearby: false });
+
+        // A cancellation before we claimed the offer could not clear pair.connect.
+        // From here on cancel_pair wakes waiters and invalidates this request ID.
+        if cancelled() {
+            self.cancel_pair(address);
+            return true;
+        }
 
         // Allow one more page for sleepy buds or a link lost while opening AAP.
         // Never page an already connected pair. A late link still needs time for AAP.
@@ -500,11 +526,18 @@ impl Nearby {
             let until = if attempt == 0 { start + s.timings.ms(6000) } else { deadline };
             match self.wait_link(address, id, until) {
                 None => break,
-                Some(false) => continue,
+                Some(false) => {
+                    // A missed Windows event must not turn a working link into a
+                    // second page. The recheck can synchronously call link_changed.
+                    s.host.recheck_link(address);
+                    if self.connect_link(address, id) != Some(true) { continue; }
+                }
                 Some(true) => {}
             }
             let attach_until = deadline.max(Instant::now() + s.timings.ms(3000));
-            if s.host.attach(address) || self.wait_attach(address, id, attach_until) {
+            let attached = s.host.attach(address) || self.wait_attach(address, id, attach_until);
+            // The link may already have dropped by the time the worker returns.
+            if attached && self.connect_link(address, id) == Some(true) {
                 result = OfferState::Connected;
                 break;
             }
@@ -528,6 +561,7 @@ impl Nearby {
         if changed {
             s.raise(Raise { offers: true, nearby: false });
         }
+        true
     }
 
     fn connect_link(&self, address: u64, id: u64) -> Option<bool> {
@@ -712,15 +746,14 @@ fn update(pair: &mut Pair, data: &[u8], model: &'static AirPodsModel, batteries:
 // Under the state lock. Windows connecting on its own keeps the same popup (as Connected); only an
 // explicit dismissal or a reliable case close ends it. An explicit connect still waits for its attach.
 fn set_link_up(pair: &mut Pair, up: bool) -> bool {
-    if pair.link_up != up {
-        log::info!(
-            "nearby: {} link {}, connect waiting {}, offer {:?}",
-            mac::format(pair.address),
-            if up { "up" } else { "down" },
-            pair.connect.is_some(),
-            pair.offer.as_ref().map(|o| o.state)
-        );
-    }
+    if pair.link_up == up { return false; }
+    log::info!(
+        "nearby: {} link {}, connect waiting {}, offer {:?}",
+        mac::format(pair.address),
+        if up { "up" } else { "down" },
+        pair.connect.is_some(),
+        pair.offer.as_ref().map(|o| o.state)
+    );
     pair.link_up = up;
     if let Some((_, link)) = &mut pair.connect { *link = up; }
     if !up {

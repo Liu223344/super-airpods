@@ -28,7 +28,7 @@ pub fn launch() -> io::Result<()> {
     let registered = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]);
     let path = target(&std::env::current_exe()?, &registered)
         .filter(|p| p.is_file() && p.with_extension("dat").is_file())
-        .ok_or_else(|| io::Error::other("Matching wair-pods uninstaller not found"))?;
+        .ok_or_else(|| io::Error::other("Matching super-airpods uninstaller not found"))?;
     let file = HSTRING::from(path.as_os_str());
     // SAFETY: file stays alive for the call. Never forward registry arguments or use silent flags.
     let status = unsafe { ShellExecuteW(None, w!("open"), &file, w!("/HEARTCHECKED"), None, SW_SHOWNORMAL) };

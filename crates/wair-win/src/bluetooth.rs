@@ -79,6 +79,13 @@ impl PairedDevice {
     }
 }
 
+/// A pair can be remembered on more than one radio. Keep the original choice
+/// for offline devices, but prefer the radio carrying the live connection.
+fn prefer_connected<T>(mut pairs: impl Iterator<Item = T>, connected: impl Fn(&T) -> bool) -> Option<T> {
+    let first = pairs.next()?;
+    if connected(&first) { Some(first) } else { pairs.find(connected).or(Some(first)) }
+}
+
 /// Finds a paired device on any radio, without paging.
 pub fn find_paired(address: u64) -> Option<PairedDevice> {
     let params = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
@@ -88,19 +95,21 @@ pub fn find_paired(address: u64) -> Option<PairedDevice> {
     if find.is_null() {
         return None;
     }
-    let found = loop {
+    let mut first = true;
+    let pairs = std::iter::from_fn(|| loop {
+        // SAFETY: the find handle is open. The first radio was returned above.
+        if !first && unsafe { BluetoothFindNextRadio(find, &mut radio) } == 0 {
+            return None;
+        }
+        first = false;
         let radio_handle = Handle(radio);
         let mut info = device_info(address);
         // SAFETY: the radio is open; info is sized.
         if unsafe { BluetoothGetDeviceInfo(radio_handle.0, &mut info) } == ERROR_SUCCESS {
-            break Some(PairedDevice { radio: radio_handle, info });
+            return Some(PairedDevice { radio: radio_handle, info });
         }
-        drop(radio_handle);
-        // SAFETY: the find handle is open.
-        if unsafe { BluetoothFindNextRadio(find, &mut radio) } == 0 {
-            break None;
-        }
-    };
+    });
+    let found = prefer_connected(pairs, PairedDevice::connected);
     // SAFETY: the find handle is open.
     unsafe { BluetoothFindRadioClose(find) };
     found
@@ -366,6 +375,16 @@ mod tests {
     use super::*;
 
     const ID: &str = r"BTHENUM\{74EC2172-0BAD-4D01-8F77-997B2BE0722A}_VID&0001004c_PID&2024\7&1A2B3C4D&0&40DA5C668CB3_C00000000";
+
+    #[test]
+    fn first_offline_radio_does_not_hide_an_active_pair() {
+        let pick = |links: &[bool]| prefer_connected(links.iter().copied().enumerate(), |p| p.1).map(|p| p.0);
+        assert_eq!(pick(&[false, true]), Some(1));
+        assert_eq!(pick(&[true, true]), Some(0));
+        assert_eq!(pick(&[false, false]), Some(0));
+        assert_eq!(pick(&[false]), Some(0));
+        assert_eq!(pick(&[]), None);
+    }
 
     #[test]
     fn hands_free_failure_requires_confirmation_before_reporting_stereo() {

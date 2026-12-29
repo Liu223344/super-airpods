@@ -368,7 +368,7 @@ fn scene(s: &mut HeartState, bpm: Option<u8>, f: impl FnOnce(&mut HeartOverlay))
     f(&mut s.cfg);
 }
 
-/// `--window "wair-pods heart" --scene <name>`.
+/// `--window "super-airpods heart" --scene <name>`.
 pub const SCENES: &[Scene] = &[
     ("heart", |s| {
         scene(s, Some(72), |_| {});

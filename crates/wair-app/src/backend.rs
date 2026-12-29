@@ -45,7 +45,7 @@ pub enum Conn {
     NotConnected,
     /// Seen nearby while connected to another device.
     Elsewhere,
-    /// Every attach failed with the link up.
+    /// Bluetooth is up but the control channel is unavailable.
     AttachFailed,
 }
 
@@ -55,6 +55,8 @@ pub struct Pair {
     pub name: String,
     pub model: &'static AirPodsModel,
     pub conn: Conn,
+    pub link_up: bool,
+    pub open_error: Option<u32>,
     /// Windows' Hands-Free is turned off for the pair (`HostSettings.disable_hands_free`).
     pub hands_free_off: bool,
     /// The pair can send its microphone in stereo, so it has one with Hands-Free off.
@@ -252,6 +254,14 @@ impl Default for ServiceView {
 }
 
 impl ServiceView {
+    pub fn native(&self) -> bool { self.state == Some(ServiceState::Native) }
+
+    pub fn starting(&self) -> bool { self.state == Some(ServiceState::Starting) }
+
+    pub fn control_blocked(&self) -> bool {
+        self.state.is_some() && self.state != Some(ServiceState::Running) && !self.adapter_unsupported()
+    }
+
     /// The adapter is not on USB (B3): the app runs limited, without AAP and the mic.
     pub fn adapter_unsupported(&self) -> bool { self.state == Some(ServiceState::Unsupported) && self.detail == "not-usb" }
 
@@ -312,8 +322,9 @@ pub enum Toast {
     ServiceDown,
     /// The pipe stayed closed after a first install: Windows must restart first.
     RestartToFinish,
-    /// The service's Guard gave the adapter back to Windows (B2); "Try again" retries.
-    BluetoothNative,
+    AdapterReady,
+    RetryFailed,
+    ControlUnavailable,
     /// An update failed: "D1" check, "D2" download, "D3" install.
     UpdateFailed(&'static str),
 }
@@ -445,7 +456,7 @@ pub fn start() -> io::Result<String> {
     *lock(&core.media) = Some(Media::start(profile.clone()));
 
     let c = core.clone();
-    let runtime = Runtime::start(profile, |w| Arc::new(w), Timings::default(), move |e| c.on_event(e));
+    let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
     *lock(&core.runtime) = Some(Arc::new(runtime));
     if let Some(m) = core.media() {
         m.resync();
@@ -688,12 +699,12 @@ impl Core {
 
     fn snapshot(&self) -> Snapshot {
         let Some(rt) = self.runtime() else { return Snapshot::default() };
-        let session = rt.manager.session();
-        let attached = session.as_ref().map(|s| s.address()).filter(|a| !rt.rejecting_auto_link(*a));
         let service = self.service_view();
+        let session = rt.manager.session().filter(|_| !service.native() && !service.starting());
+        let attached = session.as_ref().map(|s| s.address()).filter(|a| !rt.rejecting_auto_link(*a));
         let limited = service.adapter_unsupported();
         // No nearby offers while the adapter cannot carry AAP: connecting one attaches.
-        let offers = if limited { Vec::new() } else { rt.nearby.offers() };
+        let offers = if !rt.manager.control_ready() { Vec::new() } else { rt.nearby.offers() };
         let pairs: Vec<Pair> = rt
             .manager
             .devices()
@@ -701,8 +712,11 @@ impl Core {
             .map(|d| {
                 // As TrayApp.Conn picks it.
                 let offer_connecting = offers.iter().any(|o| o.address == d.address && o.state == OfferState::Connecting);
+                let open_error = if d.link_up && rt.manager.control_ready() { rt.manager.open_error(d.address) } else { None };
                 let conn = if rt.rejecting_auto_link(d.address) {
                     Conn::NotConnected
+                } else if service.native() || service.starting() {
+                    if d.link_up { Conn::AttachFailed } else { Conn::NotConnected }
                 } else if d.attached {
                     Conn::Connected
                 } else if rt.is_connecting(d.address) || offer_connecting {
@@ -713,11 +727,12 @@ impl Core {
                 } else if limited && d.link_up {
                     // No session to wait for: Windows' link is the connection.
                     Conn::Connected
-                } else if d.idle == IdleReason::AttachGaveUp {
-                    Conn::AttachFailed
                 } else if d.link_up {
-                    // "Reconnecting" only while retrying; otherwise a link just brought up is being joined.
-                    if rt.manager.is_retrying(d.address) { Conn::Reconnecting } else { Conn::Connecting }
+                    if service.control_blocked() || d.idle == IdleReason::AttachGaveUp || open_error.is_some() {
+                        Conn::AttachFailed
+                    } else {
+                        Conn::Reconnecting
+                    }
                 } else if rt.nearby.is_nearby(d.address) {
                     // Advertising nearby while its link to Windows is down: connected to another device.
                     Conn::Elsewhere
@@ -732,6 +747,8 @@ impl Core {
                     name: d.name,
                     model,
                     conn,
+                    link_up: d.link_up,
+                    open_error,
                     hands_free_off: host.disable_hands_free,
                     stereo_mic,
                     low_latency: host.low_latency,
@@ -811,7 +828,7 @@ impl Core {
         // If Windows got the link before the advert, Nearby had no opportunity to
         // create an offer. Keep Connect available while that link is being dropped.
         let mut offers = offers;
-        if !prefs.connect_on_open && !limited
+        if !prefs.connect_on_open && rt.manager.control_ready()
             && let (Some(address), Some(adv)) = (popup.address, last.as_ref())
             && address == adv.address && adv.lid_open && adv.bud_in_case
             && attached != Some(address) && !offers.iter().any(|o| o.address == address)
@@ -926,20 +943,25 @@ impl Core {
         }
     }
 
-    pub fn connect(self: &Arc<Self>, address: u64) {
+    pub fn connect(self: &Arc<Self>, address: u64) { self.request_connection(address, false); }
+
+    pub fn retry_control(self: &Arc<Self>, address: u64) { self.request_connection(address, true); }
+
+    fn request_connection(self: &Arc<Self>, address: u64, control_only: bool) {
         let started = Instant::now();
         lock(&self.manual).insert(address, started);
         self.spawn("connect", move |core, rt| {
             // The popup can cancel before this worker gets scheduled.
             if lock(&core.manual).get(&address) != Some(&started) { return; }
             core.mark();
-            let result = rt.connect(address, !core.limited());
+            let result = if control_only { rt.retry_control(address) } else { rt.connect(address, !core.limited()) };
             if result != Connected::Yes && !rt.is_connecting(address) {
                 lock(&core.manual).retain(|a, time| *a != address || *time != started);
             }
             core.mark();
             match result {
                 Connected::Failed => core.toast(Toast::ConnectFailed, address),
+                Connected::ControlUnavailable => core.toast(Toast::ControlUnavailable, address),
                 Connected::Dropped => core.toast(Toast::ConnectDropped, address),
                 Connected::BluetoothOff => core.toast(Toast::BluetoothOff, address),
                 Connected::Yes | Connected::Quiet => {}
@@ -1354,18 +1376,18 @@ impl Core {
                 }
                 return;
             }
-            Change::State { state, detail } => {
+            Change::State { state, detail: _ } => {
                 let generation = {
                     let mut seen = lock(&self.seen);
                     seen.generation += 1;
                     // The service clears the flag when it starts, before its pipe opens.
-                    seen.restart_pending = service_status::waits_for_restart();
+                    seen.restart_pending = state == ServiceState::NotRunning && service_status::waits_for_restart();
                     seen.generation
                 };
+                if let Some(rt) = self.runtime() {
+                    rt.manager.set_control_ready(state == ServiceState::Running);
+                }
                 match state {
-                    ServiceState::Native => self.toast(Toast::BluetoothNative, 0),
-                    // A broken install: reinstalling brings usbip-win2 back.
-                    ServiceState::Unsupported if detail == "usbip-missing" => self.toast(Toast::ServiceDown, 0),
                     ServiceState::NotRunning => self.service_down_after(generation),
                     ServiceState::Updating => self.exit_for_update(),
                     _ => {}
@@ -1427,8 +1449,25 @@ impl Core {
         }
     }
 
-    /// The Bluetooth-returned toast's "Try again": the service takes the adapter over again.
-    pub fn retry_bluetooth(&self) { self.to_service("retry", ServiceStatus::retry); }
+    pub fn refresh_links(self: &Arc<Self>) {
+        self.spawn("recheck-links", |core, rt| {
+            rt.manager.any_link_up();
+            core.mark();
+        });
+    }
+
+    /// Called only after explicit confirmation. Recheck on the worker, not the UI thread.
+    pub fn retry_bluetooth(self: &Arc<Self>) {
+        self.spawn("retry-adapter", |core, rt| {
+            let up = rt.manager.any_link_up();
+            let service = core.service();
+            log::info!("takeover requested: engine={:?}, link_up={up}", service.as_ref().and_then(|s| s.state().0));
+            if up || !service.is_some_and(|s| s.retry()) {
+                core.toast(Toast::RetryFailed, 0);
+            }
+            core.mark();
+        });
+    }
 
     pub fn check_update(&self) { self.to_service("check-update", ServiceStatus::check_update); }
 

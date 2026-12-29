@@ -9,7 +9,7 @@
 //!
 //! Headless checks (debug builds):
 //!   wair-pods --snap main.png --at 1 --realtime
-//!   wair-pods --window "wair-pods popup" --scene several --snap popup.png --at 1 --realtime
+//!   wair-pods --window "super-airpods popup" --scene several --snap popup.png --at 1 --realtime
 //!   wair-pods --demo --page controls --lang it-IT --snap controls.png --at 1 --realtime
 //!   wair-pods --demo --page mixer --size 400x880 --snap mixer.png --at 1 --realtime
 //!   wair-pods --demo --page micmodes --mic problem --size 400x880 --snap mic.png --at 1 --realtime
@@ -54,6 +54,7 @@ use ui::{blue, label, surface};
 use wair_core::device::{Battery, BatteryStatus, ListeningMode};
 use wair_core::settings::Capabilities;
 
+const APP_TITLE: &str = concat!("super-airpods ", env!("CARGO_PKG_VERSION"));
 const APP_ID: &str = "org.wair-pods.app";
 const TOAST_FOR: Duration = Duration::from_secs(5);
 /// Height of the titlebar the window draws itself, in points.
@@ -138,6 +139,8 @@ struct State {
     animations: Vec<(&'static str, Image, Pixels)>,
     /// The restart page asks before restarting.
     restart_confirm: bool,
+    restart_deferred: bool,
+    takeover: pages::Takeover,
     uninstall: pages::Uninstall,
     /// The Hotkeys page's row recording a shortcut.
     recording: Option<pages::Recording>,
@@ -150,6 +153,7 @@ impl State {
         tx.settle();
         if page == Page::History { self.timeline.reset_chart(); }
         self.uninstall = Default::default();
+        if self.takeover == pages::Takeover::Confirm { self.takeover = pages::Takeover::Idle; }
         self.page = page;
     }
 }
@@ -167,6 +171,8 @@ fn state() -> State {
         _cache: None,
         animations: Vec::new(),
         restart_confirm: false,
+        restart_deferred: false,
+        takeover: Default::default(),
         uninstall: Default::default(),
         recording: None,
     }
@@ -200,6 +206,17 @@ fn apply(s: &mut State, mut snap: Snapshot) {
         turn_home();
     }
     ui::set_theme(&snap.prefs.theme);
+    if s.takeover == pages::Takeover::Sent && snap.service.state == Some(wair_win::service_status::State::Running) {
+        s.toast = Some((Toast::AdapterReady, Instant::now()));
+    }
+    if (s.snap.service.starting() && snap.service.native())
+        || (!snap.service.starting() && (!snap.service.native() || snap.pairs.iter().any(|d| d.link_up))) {
+        s.takeover = pages::Takeover::Idle;
+    }
+    if s.takeover == pages::Takeover::Confirm && !snap.service.native() { s.takeover = pages::Takeover::Idle; }
+    if snap.attached.is_some() && matches!(s.toast, Some((Toast::ConnectFailed | Toast::ControlUnavailable | Toast::AdapterReady, _))) {
+        s.toast = None;
+    }
     s.snap = snap;
 }
 
@@ -251,7 +268,7 @@ fn header(trailing: f32, page: Page, p: &ui::Pal) -> El {
     match page.title() {
         None => bar.pl(18.0)
             .child(icon(&MARK, 22.0).color(blue()))
-            .child(label("wair-pods", 15.0, 620.0, ui::ink().alpha(0.85))),
+            .child(label(APP_TITLE, 15.0, 620.0, ui::ink().alpha(0.85))),
         Some(title) => bar.pl(8.0)
             .child(row().key("back").size(36.0, 36.0).center().radius(18.0).hover_fill(ui::ink().alpha(0.06))
                 .role("button").label(t("common.back"))
@@ -271,10 +288,10 @@ fn status_text(conn: Conn) -> (String, Color) {
     let (key, dot) = match conn {
         Conn::Connected => ("status.connected", ui::green()),
         Conn::Connecting => ("status.connecting", ui::amber()),
-        Conn::Reconnecting => ("status.reconnecting", ui::amber()),
+        Conn::Reconnecting => ("status.controlPending", ui::amber()),
         Conn::NotConnected => ("status.notConnected", ui::ink().alpha(0.3)),
         Conn::Elsewhere => ("status.elsewhere", blue()),
-        Conn::AttachFailed => ("status.attachFailed", ui::red()),
+        Conn::AttachFailed => ("status.controlUnavailable", ui::amber()),
     };
     (t(key), dot)
 }
@@ -299,7 +316,10 @@ fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
 const HOME_ART_W: f32 = 328.0;
 
 fn device_card(s: &State, d: &Pair, p: &ui::Pal) -> El {
-    let (status, dot) = status_text(d.conn);
+    let (mut status, dot) = status_text(d.conn);
+    if d.conn == Conn::AttachFailed && let Some(code) = d.open_error {
+        status.push_str(&format!(" · AAP {code}"));
+    }
     let address = d.address;
     let button = match d.conn {
         Conn::Connected => row().key("connect").h(34.0).px(20.0).center().radius(17.0).continuous_corners()
@@ -312,6 +332,8 @@ fn device_card(s: &State, d: &Pair, p: &ui::Pal) -> El {
             .on_press(move |_: &mut State| command(|c| c.cancel_connect(address)))
             .child(ui::connection_spinner(blue(), s.spinner_time))
             .child(label(&t("popup.cancel"), 15.0, 600.0, blue())),
+        Conn::AttachFailed | Conn::Reconnecting => ui::primary("retry-control", &t("status.controlRetry"), false).w(226.0)
+            .on_press(move |_: &mut State| command(|c| c.retry_control(address))),
         _ => ui::primary("connect", &t("home.connect"), false).w(160.0)
             .on_press(move |_: &mut State| command(|c| c.connect(address))),
     };
@@ -324,7 +346,7 @@ fn device_card(s: &State, d: &Pair, p: &ui::Pal) -> El {
     if d.conn == Conn::Connected {
         card = card.children(batteries(s, d, p));
     }
-    card.child(button)
+    if s.snap.service.control_blocked() && d.conn != Conn::Connected { card } else { card.child(button) }
 }
 
 const MODES: [(ListeningMode, &str); 4] = [
@@ -417,17 +439,6 @@ fn no_pairs(p: &ui::Pal) -> El {
 fn toast_bar(s: &State) -> Option<El> {
     let (toast, _) = s.toast?;
     let coded = |key: &str, code: Option<&str>| tf(key, &[("code", code.unwrap_or("M0"))]);
-    // Only Bluetooth handed back to Windows has an action here: the service tries again.
-    let action = (toast == Toast::BluetoothNative).then(|| {
-        let words = t("toast.action.tryAgain");
-        row().key("toast-action").h(28.0).px(12.0).radius(14.0).center().fill(Color::WHITE.alpha(0.18)).hover_brightness(1.1)
-            .role("button").label(words.clone())
-            .on_press(|s: &mut State| {
-                s.toast = None;
-                command(|c| c.retry_bluetooth());
-            })
-            .child(label(&words, 13.0, 640.0, Color::WHITE))
-    });
     let words = match toast {
         Toast::ConnectFailed => t("toast.connectFailed"),
         Toast::ConnectDropped => t("toast.connectDropped"),
@@ -440,13 +451,14 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::MicModeStopped => coded("toast.micModeStopped", Some("M3")),
         Toast::ServiceDown => coded("toast.serviceDown", Some("B1")),
         Toast::RestartToFinish => t("toast.restartToFinish"),
-        Toast::BluetoothNative => coded("toast.bluetoothNative", Some("B2")),
+        Toast::RetryFailed => t("adapter.retryFailed"),
+        Toast::AdapterReady => t("adapter.recovered"),
+        Toast::ControlUnavailable => t("status.controlUnavailable"),
         Toast::UpdateFailed(code) => coded("toast.updateFailed", Some(code)),
     };
     Some(row().key("toast").w_full().padding(12.0).gap(10.0).center_y().radius(14.0).continuous_corners().fill(ui::toast_fill())
         .role("status").label(words.clone())
-        .child(text(words).font(TextStyle::new(13.0, 560.0)).color(Color::WHITE).wrap().grow(1.0).min_w(0.0))
-        .children(action))
+        .child(text(words).font(TextStyle::new(13.0, 560.0)).color(Color::WHITE).wrap().grow(1.0).min_w(0.0)))
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -465,7 +477,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // `renderPage`, the restart a first install needs.
     let welcome = s.snap.prefs.first_run && page != Page::Legal;
     let service = &s.snap.service;
-    let restart = !welcome && service.restart_pending && page != Page::Legal;
+    let restart = !welcome && service.restart_pending && !s.restart_deferred && page != Page::Legal;
     let blocked = welcome || restart;
     // The titlebar spans the whole width; the rest keeps the 18-point margins.
     // Starts under the floating bar and scrolls beneath it.
@@ -485,7 +497,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
         (Page::Enhancement, ..) => content = content.children(pages::enhancement(&s.snap.mic, &p)),
         (_, Some(d), _) => {
-            content = content.children(limited.then(|| pages::limited_note(&p))).children(pages::update_note(service, &p))
+            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p))
                 .children(pages::pair_picker(&s.snap.pairs, d.address, &p)).child(device_card(s, d, &p));
             if let Some(live) = live.filter(|_| !limited) {
                 let max = popup::art_of(d.model.art) == "max";
@@ -497,7 +509,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             content = content.children(pages::more(live.filter(|_| !limited), limited, &p));
         }
         (_, None, _) => {
-            content = content.children(limited.then(|| pages::limited_note(&p))).children(pages::update_note(service, &p))
+            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p))
                 .child(no_pairs(&p)).children(pages::more(None, limited, &p));
         }
     }
@@ -540,6 +552,8 @@ fn demo_state() -> State {
             name: "AirPods Pro".into(),
             model,
             conn: Conn::Connected,
+            link_up: true,
+            open_error: None,
             hands_free_off: true,
             stereo_mic: true,
             low_latency: true,
@@ -609,6 +623,8 @@ fn demo_state() -> State {
             name: "AirPods Max".into(),
             model: max,
             conn: Conn::NotConnected,
+            link_up: false,
+            open_error: None,
             hands_free_off: false,
             stereo_mic: false,
             low_latency: false,
@@ -647,7 +663,7 @@ fn demo_state() -> State {
         }
     }
     s.toast = match args.iter().position(|a| a == "--toast").and_then(|i| args.get(i + 1)).map(String::as_str) {
-        Some("native") => Some((Toast::BluetoothNative, Instant::now())),
+        Some("adapter") => Some((Toast::AdapterReady, Instant::now())),
         Some("update") => Some((Toast::UpdateFailed("D2"), Instant::now())),
         Some("down") => Some((Toast::ServiceDown, Instant::now())),
         _ => None,
@@ -669,6 +685,21 @@ fn demo_service(s: &mut State, which: Option<&str>) {
         svc.update.status = status;
     };
     match which {
+        Some("native" | "closed" | "takeover" | "starting" | "control") => {
+            svc.state = Some(match which {
+                Some("starting") => Service::Starting,
+                Some("control") => Service::Running,
+                _ => Service::Native,
+            });
+            s.snap.attached = None;
+            s.snap.live = None;
+            if let Some(pair) = s.snap.pairs.first_mut() {
+                pair.link_up = matches!(which, Some("native" | "control"));
+                pair.conn = if pair.link_up { Conn::AttachFailed } else { Conn::NotConnected };
+                pair.open_error = (which == Some("control")).then_some(1167);
+            }
+            if which == Some("takeover") { s.takeover = pages::Takeover::Confirm; }
+        }
         Some("restart") => svc.restart_pending = true,
         Some("confirm") => {
             svc.restart_pending = true;
@@ -739,7 +770,7 @@ fn demo_mixer() -> backend::MixerView {
         hide_disabled: false,
         devices: vec![
             item("in-usb", "Microphone (USB Audio Device)", true, MixerState::Active, true, 80),
-            item("in-wair", "wair-pods Microphone", true, MixerState::Active, false, 100),
+            item("in-wair", "super-airpods Microphone", true, MixerState::Active, false, 100),
             item("in-line", "Line In (Realtek Audio)", true, MixerState::Unplugged, false, 100),
             item("in-mix", "Stereo Mix (Realtek Audio)", true, MixerState::Disabled, false, 100),
             item("out-usb", "Headphones (USB DAC)", false, MixerState::Active, false, 100),
@@ -757,6 +788,10 @@ fn state_from(snap: Snapshot) -> State {
 
 /// Clears the toast once its time is up.
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    if !s.snap.service.restart_pending {
+        s.restart_deferred = false;
+        s.restart_confirm = false;
+    }
     let changed = s.timeline.poll_transfer(tx);
     let spinning = shown(s).is_some_and(|d| d.conn == Conn::Connecting);
     if spinning {
@@ -822,7 +857,7 @@ fn idle_glyph() -> tray_glyph::Glyph {
 
 fn create_tray(app: AppHandle<State>) -> Option<Tray> {
     let icon = tray_glyph::icon(idle_glyph());
-    let tray = Tray::new(TraySpec::new(APP_ID, "wair-pods", icon).tooltip("wair-pods").menu(tray_menu()), move |event| match event {
+    let tray = Tray::new(TraySpec::new(APP_ID, APP_TITLE, icon).tooltip(APP_TITLE).menu(tray_menu()), move |event| match event {
         TrayEvent::Activate { .. } => popup::toggle(),
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => app.open(),
@@ -873,7 +908,7 @@ fn start_tray(app: AppHandle<State>) {
                     if !pending {
                         pending = true;
                         let want = TRAY_WANT.lock().unwrap_or_else(|e| e.into_inner());
-                        tray.set_tooltip(want.as_ref().map_or("wair-pods", |(_, tip)| tip.as_str()));
+                        tray.set_tooltip(want.as_ref().map_or(APP_TITLE, |(_, tip)| tip.as_str()));
                         continue;
                     }
                 }
@@ -893,7 +928,8 @@ fn start_tray(app: AppHandle<State>) {
 
 /// The battery in the tray follows each snapshot.
 fn tray_follow(snap: &backend::Snapshot) {
-    let look = tray_glyph::for_snapshot(snap, wair_win::theme::taskbar_uses_light());
+    let mut look = tray_glyph::for_snapshot(snap, wair_win::theme::taskbar_uses_light());
+    look.1 = format!("{APP_TITLE}\n{}", look.1);
     *TRAY_WANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(look);
     show_tray_look();
 }
@@ -960,8 +996,11 @@ fn start_backend(main: AppHandle<State>) {
     core.subscribe(heart_overlay::follow);
     let quit = main.clone();
     core.on_exit(move || quit.quit());
-    core.on_toast(move |t, _| {
+    core.on_toast(move |t, address| {
         main.update(move |s, tx| {
+            if t == Toast::RetryFailed { s.takeover = pages::Takeover::Idle; }
+            if matches!(t, Toast::ConnectFailed | Toast::ControlUnavailable)
+                && (s.snap.attached == Some(address) || s.snap.service.control_blocked()) { return; }
             s.toast = Some((t, Instant::now()));
             tx.wake_after(TOAST_FOR);
         });
@@ -1003,7 +1042,7 @@ fn main() {
         }
     }
     let make: fn() -> State = if demo { demo_state } else { state };
-    let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new("wair-pods", (400.0, 880.0), make, view) };
+    let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new(APP_TITLE, (400.0, 880.0), make, view) };
     let mut app = App::new(spec)
         .titlebar(Titlebar::new(TITLEBAR))
         // The Hotkeys page shows the modifiers held while it records.
@@ -1032,7 +1071,7 @@ fn main() {
         app = app.windowless();
     }
     let overlay = app.overlay(
-        OverlaySpec::new("wair-pods popup", popup::WINDOW, popup::view)
+        OverlaySpec::new("super-airpods popup", popup::WINDOW, popup::view)
             .options(OverlayOptions {
                 display: DisplayTarget::Primary,
                 placement: Some(OverlayPlacement::Edge { edge: rune::ScreenEdge::Bottom, margin: 0.0, align: Align::End, inset: 0.0 }),
@@ -1052,7 +1091,7 @@ fn main() {
     );
     popup::HANDLE.set(overlay).ok();
     let osd_overlay = app.overlay(
-        OverlaySpec::new("wair-pods osd", osd::WINDOW, osd::view)
+        OverlaySpec::new("super-airpods osd", osd::WINDOW, osd::view)
             .options(OverlayOptions {
                 display: DisplayTarget::Primary,
                 placement: Some(OverlayPlacement::Edge { edge: rune::ScreenEdge::Bottom, margin: 0.0, align: Align::Center, inset: 0.0 }),

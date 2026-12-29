@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-pub const TITLE: &str = "wair-pods heart";
+pub const TITLE: &str = "super-airpods heart";
 
 /// Date (YYYYMMDD) and seconds since local midnight, both taken from one clock read.
 pub fn local_stamp() -> (u32, u32) {

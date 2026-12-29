@@ -33,8 +33,8 @@ use crate::log_file::{self, LogFile};
 
 /// The Windows service's name (`ServiceSetup.Name`).
 pub const NAME: &str = wair_ipc::SERVICE_NAME;
-const DISPLAY_NAME: &str = "wair-pods Bluetooth Service";
-const DESCRIPTION: &str = "Runs the Bluetooth adapter for wair-pods: the AirPods control channel and the wair-pods microphone.";
+const DISPLAY_NAME: &str = "super-airpods Bluetooth Service";
+const DESCRIPTION: &str = "Runs the Bluetooth adapter for super-airpods, including the AirPods control channel and microphone.";
 /// The service's state under HKLM (`RadioDriver.StateKey`).
 pub const STATE_KEY: &str = r"SOFTWARE\WPods\Service";
 pub const USAGE: &str = "usage: wair-service.exe [--install | --stop | --uninstall | --restore-native | --replug | --guard | --status]";
@@ -673,14 +673,14 @@ mod tests {
                 "obj=",
                 "LocalSystem",
                 "DisplayName=",
-                "wair-pods Bluetooth Service"
+                "super-airpods Bluetooth Service"
             ]
         );
         assert_eq!(install_args(true, bin)[0], "config");
         assert_eq!(install_args(true, bin)[1..], install_args(false, bin)[1..]);
         assert_eq!(
             description_args(),
-            ["description", "WPodsService", "Runs the Bluetooth adapter for wair-pods: the AirPods control channel and the wair-pods microphone."]
+            ["description", "WPodsService", "Runs the Bluetooth adapter for super-airpods, including the AirPods control channel and microphone."]
         );
         assert_eq!(
             failure_args(bin),

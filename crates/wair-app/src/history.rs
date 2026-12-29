@@ -102,31 +102,48 @@ pub fn day(date: u32) -> Option<Day> {
 struct Archive {
     dir: PathBuf,
     days: Vec<u32>,
+    scan_failed: bool,
 }
 
 impl Archive {
     fn open(dir: PathBuf) -> Self {
+        match Self::scan(&dir) {
+            Ok(days) => Self { dir, days, scan_failed: false },
+            Err(e) => {
+                log::warn!("heart history scan failed: {}", e.kind());
+                Self { dir, days: Vec::new(), scan_failed: true }
+            }
+        }
+    }
+
+    // No readings yet is normal. Other errors must not look like an empty
+    // archive, especially when deciding whether to offer a backup on uninstall.
+    fn scan(dir: &Path) -> io::Result<Vec<u32>> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
         let mut days = Vec::new();
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|s| s == "hr")
-                    && let Some(date) = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok())
-                    && (19000101..=99991231).contains(&date)
-                {
-                    days.push(date);
-                }
+        for e in entries {
+            let p = e?.path();
+            if p.extension().is_some_and(|s| s.eq_ignore_ascii_case("hr"))
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                && stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(date) = stem.parse()
+            {
+                days.push(date);
             }
         }
         days.sort_unstable();
-        Self { dir, days }
+        Ok(days)
     }
 
     fn file(&self, date: u32) -> PathBuf { self.dir.join(format!("{date:08}.hr")) }
 
     fn load(&self, date: u32) {
         let date = if date == 0 { self.days.last().copied().unwrap_or_else(|| local_stamp().0) } else { date };
-        let mut d = Day { date, ..Day::default() };
+        let mut d = Day { date, failed: self.scan_failed, ..Day::default() };
         self.neighbors(&mut d);
         if self.days.contains(&date) {
             match read(&self.file(date)) {

@@ -158,7 +158,7 @@ fn scene(s: &mut OsdState, items: Vec<Item>) {
     s.since = Some(Instant::now() - SPIN_AFTER);
 }
 
-/// `--window "wair-pods osd" --scene <name>`.
+/// `--window "super-airpods osd" --scene <name>`.
 pub const SCENES: &[Scene] = &[
     ("mode", |s| scene(s, vec![Item::new(&ui::NC_ADAPTIVE, "Adaptive", "Noise control", Tone::Mode)])),
     ("pending", |s| scene(s, vec![Item::new(&ui::NC_ANC, "Noise Cancellation", "Noise control", Tone::Pending)])),

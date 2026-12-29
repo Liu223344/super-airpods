@@ -272,6 +272,8 @@ pub struct PopupState {
     motion: CardMotion,
     quick: bool,
     target: Option<backend::Pair>,
+    control_blocked: bool,
+    linked: Vec<u64>,
     hovering: bool,
     pending: Option<Instant>,
     spinner_time: f64,
@@ -309,6 +311,8 @@ impl Default for PopupState {
             motion: CardMotion::default(),
             quick: false,
             target: None,
+            control_blocked: false,
+            linked: Vec::new(),
             hovering: false,
             pending: None,
             spinner_time: 0.0,
@@ -511,7 +515,7 @@ fn connect(s: &mut PopupState, index: usize, tx: &mut Tx) {
     if s.live {
         // The core's offer moves to Connecting, then to its result, through the next snapshots.
         if let (Some(core), Some(d)) = (backend::get(), s.devices.get(index)) {
-            core.connect(d.address);
+            if s.linked.contains(&d.address) { core.retry_control(d.address); } else { core.connect(d.address); }
         }
         // Hold the card until the snapshots take over, however slow the attempt is.
         s.close_at = Some(Instant::now() + CONNECTING_CAP);
@@ -577,23 +581,23 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
     let auto = snap.prefs.connect_on_open;
     // Windows promotes a nearby offer as soon as the link comes up, even
     // without a click or a session. Only an actual attachment can show success.
-    if !auto {
-        offers.retain_mut(|offer| {
-            if offer.state == OfferState::Connected {
-                if snap.attached == Some(offer.address) { return false; }
-                offer.state = OfferState::Offer;
-            }
-            true
-        });
-    }
-    // The existing backend owns the actual connect attempt. Do not start a second one.
-    for offer in &mut offers {
-        if auto && offer.state == OfferState::Offer && snap.pair(offer.address).is_some_and(|p| p.conn == backend::Conn::Connecting) {
-            offer.state = OfferState::Connecting;
+    offers.retain_mut(|offer| {
+        if offer.state == OfferState::Connected {
+            if snap.attached == Some(offer.address) { return auto; }
+            offer.state = OfferState::Offer;
         }
-    }
+        if auto && offer.state == OfferState::Offer {
+            offer.state = match snap.pair(offer.address).map(|p| p.conn) {
+                Some(backend::Conn::Connecting | backend::Conn::Reconnecting) => OfferState::Connecting,
+                Some(backend::Conn::AttachFailed) => OfferState::Failed,
+                _ => OfferState::Offer,
+            };
+        }
+        true
+    });
     let case = snap.case.clone();
     let pairs = snap.pairs.clone();
+    let blocked = snap.service.control_blocked();
     let attached = snap.attached.and_then(|id| snap.pair(id)).map(|pair| {
         let live = snap.live.clone().unwrap_or_default();
         Device {
@@ -613,6 +617,8 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
             s.hovering = false;
             s.pending = None;
         }
+        s.control_blocked = blocked;
+        s.linked = pairs.iter().filter(|p| p.link_up).map(|p| p.address).collect();
         s.target = target.cloned();
         s.attached = attached;
         s.controls = controls;
@@ -672,8 +678,10 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
                     OfferState::Failed => View::Failed,
                 },
                 _ if offers.iter().any(|o| o.state != OfferState::Offer) => {
-                    // One of several is connecting or done: show that one.
-                    let i = offers.iter().position(|o| o.state != OfferState::Offer).unwrap_or(0);
+                    // A retry on a different pair takes priority over stale results.
+                    let i = offers.iter().position(|o| o.state == OfferState::Connecting)
+                        .or_else(|| offers.iter().position(|o| o.state != OfferState::Offer))
+                        .unwrap_or(0);
                     s.active = i;
                     match offers[i].state {
                         OfferState::Connecting => View::Connecting,
@@ -741,7 +749,7 @@ fn present_card(s: &mut PopupState, tx: &mut Tx, devices: Vec<Device>, view: Vie
     // Every card closes on its own. A finished connection keeps its five seconds, the offer, the
     // picker and a failure wait as long as the case card, and a connection attempt that never
     // reports gets a generous cap instead of lingering.
-    if (view == View::Connected && was != View::Connected) || (matches!(view, View::CaseOpen | View::Batteries) && (fresh || was != view)) {
+    if matches!(view, View::Connected | View::CaseOpen | View::Batteries) && (fresh || was != view) {
         s.close_at = Some(now + if view == View::Connected { SUCCESS_FOR } else { SHOWN_FOR });
     } else if !matches!(view, View::Connected | View::CaseOpen | View::Batteries) && (fresh || was != view) {
         s.close_at = Some(now + if view == View::Connecting { CONNECTING_CAP } else { OFFER_FOR });
@@ -804,7 +812,7 @@ fn probe_elsewhere(at: (i32, i32)) -> bool {
     {
         if let Some(p) = pinned_probe() { return p.elsewhere; }
     }
-    pointer::outside_window("wair-pods popup", at)
+    pointer::outside_window("super-airpods popup", at)
 }
 
 fn probe_tray() -> Option<[i32; 4]> {
@@ -842,7 +850,7 @@ pub fn poll(s: &mut PopupState, clock: f64, tx: &mut Tx) -> bool {
         let button = probe_button();
         let at = if button.is_some() && !s.outside.down && !s.dragging { probe_at() } else { None };
         if s.outside.should_close(now, button,
-            || at.is_some_and(|at| probe_elsewhere(at)),
+            || at.is_some_and(probe_elsewhere),
             || Some(tray_contains(probe_tray()?, at?)),
         ) {
             dismiss(s, tx);
@@ -893,7 +901,7 @@ pub fn view(s: &PopupState, cx: &mut Cx<PopupState>) -> El {
     let p = ui::pal(ui::begin_frame(cx.system_dark()));
     let body = match s.view {
         View::Several => several(s, &p),
-        View::Failed => failed(&p),
+        View::Failed => failed(&p, s.devices.get(s.active).is_some_and(|d| s.linked.contains(&d.address))),
         _ => device(s, &p),
     };
     // A zero-opacity subtree is culled. Prime text, images and shadows on the
@@ -1026,12 +1034,22 @@ fn show_controls(s: &PopupState, address: u64) -> bool {
 fn device(s: &PopupState, p: &Pal) -> El {
     let Some(d) = s.devices.get(s.active) else {
         let pair = s.target.as_ref();
+        if s.control_blocked {
+            let linked = pair.is_some_and(|p| p.link_up);
+            return col().key("adapter").w_full().items_center().gap(12.0).pt(12.0)
+                .child(label(pair.map_or("AirPods", |p| p.name.as_str()), 19.0, 680.0, p.ink).w(280.0).wrap().align(Align::Center))
+                .child(text(t(if linked { "status.controlUnavailable" } else { "adapter.unavailable" }))
+                    .font(TextStyle::new(13.0, 500.0)).color(p.label2).w(278.0).wrap().align(Align::Center))
+                .child(ui::primary("adapter-status", &t("status.repair"), false).on_press(open_main));
+        }
         let busy = retry_busy(s);
         let ready = pair.is_some() && !busy;
-        let title = t(if busy { "popup.connecting" } else if ready && s.hovering { "popup.connect" } else { "status.notConnected" });
-        let mut button = row().key("reconnect").w(160.0).h(38.0).radius(19.0).center().gap(8.0)
+        let control = pair.is_some_and(|p| p.link_up && matches!(p.conn, backend::Conn::AttachFailed | backend::Conn::Reconnecting));
+        let title = t(if busy { "popup.connecting" } else if control { "status.controlRetry" }
+            else if ready && s.hovering { "popup.connect" } else { "status.notConnected" });
+        let mut button = row().key("reconnect").w(if control { 228.0 } else { 160.0 }).h(38.0).radius(19.0).center().gap(8.0)
             .fill(if ready && s.hovering { ui::blue().alpha(0.15) } else { p.subtle })
-            .role("button").label(if busy { t("popup.cancel") } else if ready { t("popup.connect") } else { title.clone() })
+            .role("button").label(if busy { t("popup.cancel") } else if ready && !control { t("popup.connect") } else { title.clone() })
             .disabled(pair.is_none())
             .on_hover_change(|s: &mut PopupState, inside, _| s.hovering = inside);
         if busy {
@@ -1044,7 +1062,7 @@ fn device(s: &PopupState, p: &Pal) -> El {
                     || s.target.as_ref().map(|p| p.address) != Some(address) { return; }
                 // Bridge the delay before the backend reports Connecting.
                 s.pending = Some(Instant::now() + Duration::from_secs(1));
-                crate::command(|core| core.connect(address));
+                crate::command(|core| if control { core.retry_control(address); } else { core.connect(address); });
                 tx.wake_after(Duration::ZERO);
             });
         }
@@ -1222,20 +1240,20 @@ fn several(s: &PopupState, p: &Pal) -> El {
         .child(row().w_full().center().child(open_main_link(p)))
 }
 
-fn failed(p: &Pal) -> El {
+fn failed(p: &Pal, linked: bool) -> El {
     col().key("failed").w_full().gap(12.0).items_center().pt(18.0)
         .child(el().size(60.0, 60.0).radius(30.0).center().fill(ui::amber().alpha(0.18))
             .child(icon(&ui::WARNING, 30.0).color(ui::amber())))
-        .child(label(&t("popup.failedTitle"), 19.0, 680.0, p.ink.alpha(0.94)))
-        .child(text(t("popup.failedBody"))
+        .child(label(&t(if linked { "adapter.unavailable" } else { "popup.failedTitle" }), 19.0, 680.0, p.ink.alpha(0.94)))
+        .child(text(t(if linked { "status.controlHint" } else { "popup.failedBody" }))
             .font(TextStyle::new(13.0, 500.0)).color(p.ink.alpha(0.6)).wrap().align(Align::Center).w(250.0))
         .child(col().key("actions").w_full().gap(8.0).pt(6.0)
-            .child(ui::primary("retry", &t("popup.tryAgain"), false)
+            .child(ui::primary("retry", &t(if linked { "status.controlRetry" } else { "popup.tryAgain" }), false)
                 .on_press(|s: &mut PopupState, tx: &mut Tx| connect(s, s.active, tx)))
             .child(ui::subtle("not-now", &t("popup.notNow"), p).on_press(dismiss)))
 }
 
-// ---- headless scenes (`--window "wair-pods popup" --scene NAME`) -------------------------------
+// ---- headless scenes (`--window "super-airpods popup" --scene NAME`) -------------------------------
 
 pub type Scene = (&'static str, fn(&mut PopupState));
 
@@ -1293,6 +1311,58 @@ mod tests {
     }
 
     fn unpin_probe() { PINNED_PROBE.with(|p| *p.borrow_mut() = None); }
+
+    #[test]
+    fn automatic_offer_tracks_session_progress_even_when_windows_says_connected() {
+        let mut snap = crate::demo_state().snap;
+        snap.attached = None;
+        snap.live = None;
+        snap.prefs.connect_on_open = true;
+        let pair = &snap.pairs[0];
+        snap.offers.push(wair_core::nearby::NearbyOffer {
+            address: pair.address, name: pair.name.clone(), model: pair.model,
+            batteries: Default::default(), state: OfferState::Connected,
+        });
+        let mut s = PopupState::default();
+        let mut tx = Tx::default();
+        for (conn, expected) in [(backend::Conn::Connecting, View::Connecting),
+                                 (backend::Conn::Reconnecting, View::Connecting),
+                                 (backend::Conn::AttachFailed, View::Failed)] {
+            snap.pairs[0].conn = conn;
+            live_update(&snap)(&mut s, &mut tx);
+            assert_eq!(s.view, expected);
+            assert!(s.close_at.is_some());
+        }
+    }
+
+    #[test]
+    fn a_previous_failure_cannot_hide_another_devices_progress() {
+        let mut snap = crate::demo_state().snap;
+        snap.attached = None;
+        snap.live = None;
+        let pair = &snap.pairs[0];
+        for (address, state) in [(1, OfferState::Failed), (2, OfferState::Connecting)] {
+            snap.offers.push(wair_core::nearby::NearbyOffer {
+                address, name: pair.name.clone(), model: pair.model,
+                batteries: Default::default(), state,
+            });
+        }
+        let mut s = PopupState::default();
+        live_update(&snap)(&mut s, &mut Tx::default());
+        assert_eq!(s.view, View::Connecting);
+        assert_eq!(s.devices[s.active].address, 2);
+    }
+
+    #[test]
+    fn a_new_success_card_after_dismissal_gets_its_own_timer() {
+        let mut s = PopupState::default();
+        let mut tx = Tx::default();
+        present_card(&mut s, &mut tx, vec![pro3()], View::Connected, 1, false);
+        hide_live_card(&mut s, &mut tx);
+        assert!(s.close_at.is_none());
+        present_card(&mut s, &mut tx, vec![pro3()], View::Connected, 2, false);
+        assert!(s.close_at.is_some());
+    }
 
     #[test]
     fn manual_lid_cycle_never_promotes_a_windows_link_to_success() {
@@ -1394,8 +1464,7 @@ mod tests {
 
     #[test]
     fn controls_require_the_displayed_pair_to_be_attached() {
-        let mut s = PopupState::default();
-        s.live = true;
+        let mut s = PopupState { live: true, ..Default::default() };
         for view in [View::Connected, View::CaseOpen] {
             s.view = view;
             s.attached = None;

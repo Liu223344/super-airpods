@@ -6,9 +6,7 @@
 //! A command sent while the pipe is closed is logged and
 //! dropped.
 //!
-//! While the pipe cannot be opened the state is [`State::NotRunning`], or [`State::Native`] when
-//! the service's Guard gave the adapter back to Windows (`HKLM\SOFTWARE\WPods\Service`,
-//! `GuardTripped`).
+//! Only a live service can confirm Native mode. A persisted Guard flag alone cannot accept Retry.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,7 +40,7 @@ pub enum State {
     Unsupported,
     /// An update is installing: the app closes and the new service reopens it.
     Updating,
-    /// App side only: the pipe cannot be opened and the Guard did not trip.
+    /// App side only: the status pipe is unavailable.
     NotRunning,
 }
 
@@ -91,6 +89,7 @@ struct Shared {
     /// HD voice per pair as last set; sent again after every connect.
     hd_voice: BTreeMap<u64, bool>,
     failures: u32,
+    retry_sent: bool,
     stopped: bool,
 }
 
@@ -124,6 +123,7 @@ impl ServiceStatus {
                 update: unknown_update(),
                 hd_voice: BTreeMap::new(),
                 failures: 0,
+                retry_sent: false,
                 stopped: false,
             }),
             wake: Condvar::new(),
@@ -147,7 +147,12 @@ impl ServiceStatus {
     pub fn update(&self) -> UpdateInfo { lock(&self.inner.shared).update.clone() }
 
     /// Asks the service to take over the adapter again.
-    pub fn retry(&self) { self.send(&ToService::Retry, "retry adapter takeover") }
+    pub fn retry(&self) -> bool {
+        let mut s = lock(&self.inner.shared);
+        if s.stopped || s.state != Some(State::Native) || s.retry_sent { return false; }
+        s.retry_sent = send_locked(&s, &ToService::Retry, "retry adapter takeover (Native)");
+        s.retry_sent
+    }
 
     pub fn check_update(&self) { self.send(&ToService::CheckUpdate, "check for updates") }
 
@@ -172,7 +177,7 @@ impl ServiceStatus {
         self.inner.wake.notify_all();
     }
 
-    fn send(&self, message: &ToService, what: &str) { send_locked(&lock(&self.inner.shared), message, what) }
+    fn send(&self, message: &ToService, what: &str) { send_locked(&lock(&self.inner.shared), message, what); }
 
     fn run(&self, connect: &dyn Fn() -> io::Result<Pipe>, on_change: &dyn Fn(Change)) {
         loop {
@@ -185,8 +190,7 @@ impl ServiceStatus {
                 Ok(pipe) => Arc::new(pipe),
                 Err(e) => {
                     log::warn!("service: pipe open failed: {e}");
-                    let state = if guard_tripped() { State::Native } else { State::NotRunning };
-                    let change = set_state(&mut s, state, String::new());
+                    let change = set_state(&mut s, State::NotRunning, String::new());
                     let delay = schedule(&mut s);
                     drop(s);
                     if let Some(c) = change {
@@ -210,11 +214,12 @@ impl ServiceStatus {
             if s.stopped {
                 return;
             }
-            // The last state is kept until the reconnect's result replaces it.
             log::warn!("service: {reason}; reconnecting");
             s.pipe = None;
+            let change = set_state(&mut s, State::NotRunning, String::new());
             let delay = schedule(&mut s);
             drop(s);
+            if let Some(c) = change { on_change(c); }
             if !self.wait(delay) {
                 return;
             }
@@ -270,15 +275,17 @@ fn hd_voice_what(address: u64, on: bool) -> String {
 
 /// Writes under the lock, as the C# did; a failure is only logged (the read loop sees the broken
 /// pipe and reconnects).
-fn send_locked(s: &Shared, message: &ToService, what: &str) {
+fn send_locked(s: &Shared, message: &ToService, what: &str) -> bool {
     let Some(pipe) = &s.pipe else {
         log::warn!("service: {what}: service pipe not open");
-        return;
+        return false;
     };
     log::info!("service: {what}");
     if let Err(e) = pipe.write_within(&message.encode(), Some(WRITE_TIMEOUT)) {
         log::warn!("service: {what}: write failed: {e}");
+        return false;
     }
+    true
 }
 
 fn set_state(s: &mut Shared, state: State, detail: String) -> Option<Change> {
@@ -286,6 +293,7 @@ fn set_state(s: &mut Shared, state: State, detail: String) -> Option<Change> {
         return None;
     }
     log::info!("service: state {:?} -> {state:?} (\"{detail}\")", s.state);
+    if s.state != Some(state) { s.retry_sent = false; }
     s.state = Some(state);
     s.detail = detail.clone();
     Some(Change::State { state, detail })
@@ -322,7 +330,28 @@ fn flag(name: PCWSTR) -> bool {
 pub fn guard_tripped() -> bool { flag(w!("GuardTripped")) }
 
 /// Setup installed usbip-win2, so the service starts only after the next Windows restart.
-pub fn waits_for_restart() -> bool { flag(w!("WaitsForRestart")) }
+pub fn waits_for_restart() -> bool {
+    restart_required(flag(w!("WaitsForRestart")), flag(w!("RestartScoped")), restart_marker_present)
+}
+
+fn restart_required(pending: bool, scoped: bool, marker: impl FnOnce() -> bool) -> bool {
+    pending && (!scoped || marker())
+}
+
+fn restart_marker_present() -> bool {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    let mut key = HKEY::default();
+    // SAFETY: key receives the handle and is closed once on success.
+    let result = unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\WPods\Service\RestartThisBoot"), None, KEY_READ, &mut key)
+    };
+    if result == ERROR_SUCCESS {
+        // SAFETY: RegOpenKeyExW succeeded above.
+        unsafe { let _ = RegCloseKey(key); }
+    }
+    result != ERROR_FILE_NOT_FOUND
+}
 
 #[cfg(test)]
 mod tests;

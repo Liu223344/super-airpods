@@ -1,7 +1,7 @@
 //! What the service's state drives (`restartNeeded.tsx`, limited mode's note, the update note of
 //! `home.tsx` and the Updates group of `windowsSettings.tsx`).
 
-use rune::{Align, El, TextStyle, Tx, col, icon, row, text};
+use rune::{Align, El, TextStyle, col, icon, row, text};
 
 use super::texts;
 use crate::backend::ServiceView;
@@ -20,7 +20,7 @@ fn notice(key: &str, glyph: &'static rune::Icon, tint: rune::Color, title: &str,
 }
 
 /// After a first install: usbip-win2 works only after Windows restarts. "Restart now" asks first,
-/// as open work would be lost; "Later" closes the window.
+/// as open work would be lost; "Later" leaves settings accessible until the service starts.
 pub fn restart_needed(confirming: bool, p: &Pal) -> Vec<El> {
     let actions = if confirming {
         vec![
@@ -34,11 +34,92 @@ pub fn restart_needed(confirming: bool, p: &Pal) -> Vec<El> {
             ui::primary("restart-now", &t("restart.now"), false).w(260.0)
                 .on_press(|s: &mut State| s.restart_confirm = true),
             ui::subtle("restart-later", &t("restart.later"), p).w(260.0)
-                .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
+                .on_press(|s: &mut State| s.restart_deferred = true),
         ]
     };
     let body = t(if confirming { "restart.confirm" } else { "restart.body" });
     vec![notice("restart", &ui::POWER, blue(), &t("restart.title"), &body, actions, p)]
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Takeover {
+    #[default]
+    Idle,
+    Confirm,
+    Sent,
+}
+
+fn can_request(s: &State) -> bool {
+    s.snap.service.native() && !s.snap.pairs.iter().any(|d| d.link_up)
+        && !s.snap.service.update_busy() && s.takeover != Takeover::Sent
+}
+
+#[cfg(test)]
+#[test]
+fn takeover_needs_native_and_all_pairs_disconnected() {
+    use wair_win::service_status::State as Engine;
+    let mut s = crate::demo_state();
+    s.snap.service.state = Some(Engine::Native);
+    assert!(!can_request(&s));
+    s.snap.pairs[0].link_up = false;
+    assert!(can_request(&s));
+    s.takeover = Takeover::Confirm;
+    assert!(can_request(&s));
+    s.takeover = Takeover::Sent;
+    assert!(!can_request(&s));
+    s.takeover = Takeover::Idle;
+    for state in [Engine::NotRunning, Engine::Starting, Engine::Unsupported, Engine::Running, Engine::Updating] {
+        s.snap.service.state = Some(state);
+        assert!(!can_request(&s));
+    }
+}
+
+/// B2 is an engine state. Retrying the AAP channel cannot switch Windows drivers.
+pub fn adapter_note(s: &State, p: &Pal) -> Option<El> {
+    let service = &s.snap.service;
+    if service.adapter_unsupported() { return Some(limited_note(p)); }
+    if !service.control_blocked() { return None; }
+    let waiting = s.takeover == Takeover::Sent;
+    let confirming = s.takeover == Takeover::Confirm && can_request(s);
+    let (title, body) = if service.starting() {
+        ("adapter.starting", "adapter.startingBody")
+    } else if service.native() {
+        ("adapter.nativeTitle", if waiting { "adapter.waiting" } else if confirming { "adapter.warning" } else { "adapter.nativeBody" })
+    } else {
+        ("adapter.unavailable", match service.detail.as_str() {
+            "usbip-missing" => "adapter.missing",
+            "none" => "adapter.none",
+            _ if service.restart_pending => "toast.restartToFinish",
+            _ => "adapter.down",
+        })
+    };
+    let mut card = surface(col().key("adapter-note").w_full().padding(16.0).gap(10.0), 18.0, p)
+        .role("group").label(t(title))
+        .child(row().gap(9.0).center_y()
+            .child(icon(&ui::BLUETOOTH, 19.0).color(if service.starting() { blue() } else { ui::amber() }))
+            .child(text(t(title)).font(TextStyle::new(15.0, 650.0)).color(ui::ink()).grow(1.0).min_w(0.0).wrap()))
+        .child(text(t(body)).role("note").font(TextStyle::new(13.0, 490.0)).color(p.label2).wrap());
+    if service.native() && !waiting && !service.update_busy() {
+        if !can_request(s) {
+            card = card.child(ui::subtle("check-link", &t("adapter.checkLink"), p)
+                .on_press(|_: &mut State| command(|c| c.refresh_links())));
+        } else if confirming {
+            card = card.child(ui::primary("confirm-takeover", &t("adapter.confirm"), false)
+                .on_press(|s: &mut State| {
+                    if s.takeover != Takeover::Confirm || !can_request(s) { return; }
+                    s.takeover = Takeover::Sent;
+                    command(|c| c.retry_bluetooth());
+                }))
+                .child(ui::subtle("cancel-takeover", &t("restart.cancel"), p)
+                    .on_press(|s: &mut State| s.takeover = Takeover::Idle));
+        } else {
+            card = card.child(ui::primary("request-takeover", &t("adapter.retry"), false)
+                .on_press(|s: &mut State| {
+                    if can_request(s) { s.takeover = Takeover::Confirm; }
+                }));
+        }
+    }
+    Some(card)
 }
 
 /// Limited mode's note at the top of home: the adapter is not on USB (B3), so only what Windows

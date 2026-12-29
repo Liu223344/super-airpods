@@ -8,16 +8,17 @@
 [Setup]
 ; The AppId of the C# versions (WPods 0.4.x and older), so this updates them in place.
 AppId={{08E1B0A8-4D58-46F6-B9EC-006F5CC3A69F}
-AppName=wair-pods
+AppName=super-airpods
 AppVersion={#AppVersion}
-AppPublisher=wair-pods
+AppVerName=super-airpods {#AppVersion}
+AppPublisher=super-airpods
 AppPublisherURL=https://github.com/Liu223344/super-airpods
 AppSupportURL=https://github.com/Liu223344/super-airpods/issues
 AppUpdatesURL=https://github.com/Liu223344/super-airpods/releases
 AppCopyright=Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>; modifications (C) 2026 Yurcek
 LicenseFile=TERMS.rtf
 VersionInfoVersion={#AppVersion}
-UninstallDisplayName=wair-pods
+UninstallDisplayName=super-airpods {#AppVersion}
 UninstallDisplayIcon={app}\wair-pods.exe
 DefaultDirName={autopf}\wair-pods
 DisableProgramGroupPage=yes
@@ -43,7 +44,7 @@ OutputBaseFilename=wair-pods-Setup
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: startup; Description: "Start wair-pods when I sign in"; Check: IsFirstInstall
+Name: startup; Description: "Start super-airpods when I sign in"; Check: IsFirstInstall
 
 [InstallDelete]
 ; Service files the previous update moved aside while the service used them (see MoveServiceFilesAside).
@@ -92,15 +93,15 @@ Type: files; Name: "{app}\drivers\installed.txt"
 Type: filesandordirs; Name: "{commonappdata}\WPods\updates"
 
 [Icons]
-Name: "{autoprograms}\wair-pods"; Filename: "{app}\wair-pods.exe"
-Name: "{autodesktop}\wair-pods"; Filename: "{app}\wair-pods.exe"; Tasks: desktopicon
+Name: "{autoprograms}\super-airpods"; Comment: "super-airpods {#AppVersion}"; Filename: "{app}\wair-pods.exe"
+Name: "{autodesktop}\super-airpods"; Comment: "super-airpods {#AppVersion}"; Filename: "{app}\wair-pods.exe"; Tasks: desktopicon
 
 [Run]
 ; The app writes the HKCU Run value itself, as the user who started Setup (never the elevating admin).
 Filename: "{app}\wair-pods.exe"; Parameters: "--register-startup"; Tasks: startup; Check: IsFirstInstall; Flags: runasoriginaluser waituntilterminated
 ; An update from the C# version moves "start with Windows" from its WPods Run value to the app's own.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{code:MoveStartupParams}"; Check: MovesStartup; Flags: runasoriginaluser runhidden waituntilterminated
-Filename: "{app}\wair-pods.exe"; Description: "{cm:LaunchProgram,wair-pods}"; Check: not FromService; Flags: postinstall runasoriginaluser nowait
+Filename: "{app}\wair-pods.exe"; Description: "{cm:LaunchProgram,super-airpods}"; Check: not FromService; Flags: postinstall runasoriginaluser nowait
 
 [UninstallRun]
 ; Runs before the service and usbip-win2 are removed (usPostUninstall); the RunOnceId matches the
@@ -422,6 +423,9 @@ var
   Value: Cardinal;
 begin
   Result := RegQueryDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'WaitsForRestart', Value) and (Value = 1);
+  // Windows removes this volatile subkey on reboot even if the service fails to start.
+  if Result and RegQueryDWordValue(HKLM64, 'SOFTWARE\WPods\Service', 'RestartScoped', Value) and (Value = 1) then
+    Result := RegKeyExists(HKLM64, 'SOFTWARE\WPods\Service\RestartThisBoot');
 end;
 
 function ServiceRegistered: Boolean;
@@ -719,7 +723,7 @@ var
   Msg: String;
 begin
   Msg := 'Restart into your PC''s firmware settings now?' + #13#10#13#10 + 'Save your work first. Setup closes ' +
-    'without updating wair-pods; run it again after Windows starts.';
+    'without updating super-airpods; run it again after Windows starts.';
   if LeaveTestModeBox.Checked and not TestModeTurnedOff then
     Msg := Msg + ' Setup turns Test Mode off before the restart.';
   if RecoveryKeyBox <> nil then
@@ -757,9 +761,9 @@ var
   Top: Integer;
 begin
   LeavePage := CreateCustomPage(AfterID, 'Leave Test Mode',
-    'Windows Test Mode is on. This version of wair-pods no longer needs it.');
+    'Windows Test Mode is on. This version of super-airpods no longer needs it.');
   Text := AddText(LeavePage, 0, 'Older versions of WPods needed Windows Test Mode. If you tick the box, Setup ' +
-    'turns it off after it installs wair-pods; it takes effect when you restart Windows. Leave it on if other software ' +
+    'turns it off after it installs super-airpods; it takes effect when you restart Windows. Leave it on if other software ' +
     'you use needs it.');
   Top := Text.Top + Text.Height + ScaleY(6);
   LeaveTestModeBox := TNewCheckBox.Create(LeavePage);
@@ -833,12 +837,12 @@ procedure InitializeWizard;
 begin
   ProgressPage := CreateOutputProgressPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc));
   BluetoothPage := CreateOutputMsgPage(wpLicense, 'Bluetooth', 'What happens to your Bluetooth.',
-    'wair-pods works through your PC''s Bluetooth. Your other Bluetooth devices (headphones, speakers, mice, ' +
+    'super-airpods works through your PC''s Bluetooth. Your other Bluetooth devices (headphones, speakers, mice, ' +
     'keyboards, controllers) keep working as before, and you don''t need to pair them again.' + #13#10#13#10 +
     'While Setup runs, Bluetooth turns off for a short while, and your USB devices (including keyboard and ' +
     'mouse) may disconnect for a moment. If Setup asks you to restart Windows, Bluetooth comes back after the ' +
     'restart.' + #13#10#13#10 +
-    'If something goes wrong, or when you uninstall wair-pods, your Bluetooth goes back to how it was before.' + #13#10#13#10 +
+    'If something goes wrong, or when you uninstall super-airpods, your Bluetooth goes back to how it was before.' + #13#10#13#10 +
     'Includes usbip-win2 (c) 2021-2026 Vadym Hrynchyshyn, BSD 2-Clause License');
   if NeedsLeavePage then begin
     BitLockerStatus := BitLocker('status', 0);
@@ -876,7 +880,7 @@ begin
     AdapterChecked := True;
     Problem := AdapterProblem;
     if Problem = 3 then
-      BluetoothPage.MsgLabel.Caption := 'Warning: your PC''s Bluetooth adapter isn''t connected over USB, so wair-pods ' +
+      BluetoothPage.MsgLabel.Caption := 'Warning: your PC''s Bluetooth adapter isn''t connected over USB, so super-airpods ' +
         'can''t work with it (error B3). A USB Bluetooth adapter, such as a small USB dongle, works.' + #13#10#13#10 +
         BluetoothPage.MsgLabel.Caption;
   end;
@@ -992,15 +996,40 @@ begin
     Params := '--install --no-start';
   if not ExecAndLogOutput(ExpandConstant('{app}\' + ServiceExe), Params, '', SW_HIDE, ewWaitUntilTerminated,
     Code, nil) then
-    SuppressibleMsgBox('wair-pods was installed, but Setup could not start setting up its background service: ' +
+    SuppressibleMsgBox('super-airpods was installed, but Setup could not start setting up its background service: ' +
       SysErrorMessage(Code) + #13#10#13#10 + 'Run Setup again to retry.', mbError, MB_OK, IDOK)
   else if Code <> 0 then
-    SuppressibleMsgBox(Format('wair-pods was installed, but its background service could not be set up (error %d). ' +
-      'wair-pods cannot connect to your AirPods until it is.' + #13#10#13#10 +
+    SuppressibleMsgBox(Format('super-airpods was installed, but its background service could not be set up (error %d). ' +
+      'super-airpods cannot connect to your AirPods until it is.' + #13#10#13#10 +
       'Run Setup again to retry. Details are in the setup log:' + #13#10 + '%s', [Code, ExpandConstant('{log}')]),
       mbError, MB_OK, IDOK)
   else
     Result := True;
+end;
+
+// Only migrate shortcuts for this installation. Preserve unrelated links.
+procedure MigrateShortcut(const Folder: String);
+var
+  OldLink, NewLink: String;
+  Shell, Shortcut: Variant;
+begin
+  OldLink := Folder + '\wair-pods.lnk';
+  NewLink := Folder + '\super-airpods.lnk';
+  if not FileExists(OldLink) then exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(OldLink);
+    if CompareText(Shortcut.TargetPath, ExpandConstant('{app}\wair-pods.exe')) <> 0 then exit;
+    if not FileExists(NewLink) then begin
+      if not RenameFile(OldLink, NewLink) then Log('Could not rename ' + OldLink);
+    end else begin
+      Shortcut := Shell.CreateShortcut(NewLink);
+      if CompareText(Shortcut.TargetPath, ExpandConstant('{app}\wair-pods.exe')) = 0 then
+        DeleteFile(OldLink);
+    end;
+  except
+    Log('Shortcut migration skipped: ' + GetExceptionMessage);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -1015,6 +1044,8 @@ begin
     else if not MoveServiceFilesAside then
       StopService;
   end else if CurStep = ssPostInstall then begin
+    MigrateShortcut(ExpandConstant('{autoprograms}'));
+    MigrateShortcut(ExpandConstant('{autodesktop}'));
     FilesInstalled := True;
     // Old drivers go before Test Mode does: a test-signed driver left behind would fail to load without it.
     if LegacyDriversLeft then
@@ -1091,8 +1122,8 @@ begin
     AdapterRestored := not ServiceRegistered;
     if not AdapterRestored then begin
       Log(ServiceExe + ' is missing but the service is registered: the adapter cannot be given back.');
-      SuppressibleMsgBox('Uninstall could not give your Bluetooth adapter back to Windows: a wair-pods file is missing. ' +
-        'It kept usbip-win2. Install wair-pods again, then uninstall it.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('Uninstall could not give your Bluetooth adapter back to Windows: a super-airpods file is missing. ' +
+        'It kept usbip-win2. Install super-airpods again, then uninstall it.', mbError, MB_OK, IDOK);
     end;
     Exit;
   end;
@@ -1103,12 +1134,12 @@ begin
     RestoreCode := 1;
   AdapterRestored := RestoreCode = 0;
   if AdapterRestored then
-    SuppressibleMsgBox(Format('Uninstall could not remove the wair-pods background service (error %d), but it gave your ' +
+    SuppressibleMsgBox(Format('Uninstall could not remove the super-airpods background service (error %d), but it gave your ' +
       'Bluetooth adapter back to Windows.', [Code]), mbError, MB_OK, IDOK)
   else begin
     Log(Format('%s --restore-native failed (code %d).', [ServiceExe, RestoreCode]));
     SuppressibleMsgBox(Format('Uninstall could not give your Bluetooth adapter back to Windows (error %d), so it ' +
-      'kept usbip-win2. If Bluetooth does not work after you restart Windows, install wair-pods again.', [Code]),
+      'kept usbip-win2. If Bluetooth does not work after you restart Windows, install super-airpods again.', [Code]),
       mbError, MB_OK, IDOK);
   end;
 end;
@@ -1158,7 +1189,7 @@ begin
   if UninstallSilent then exit;
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), '/HEARTCHECKED') = 0 then exit;
-  if not DirExists(ExpandConstant('{localappdata}\WPods\Super-AirPods\heart')) then exit;
+  // The app distinguishes an empty archive from an unreadable one before continuing.
   Exe := ExpandConstant('{app}\wair-pods.exe');
   if FileExists(Exe) then begin
     if Exec(Exe, '--backup-before-uninstall', ExpandConstant('{app}'), SW_SHOWNORMAL,
@@ -1176,7 +1207,7 @@ var
   ReplugCode: Integer;
 begin
   if CurUninstallStep = usUninstall then begin
-    RemoveSettings := SuppressibleMsgBox('Also remove your wair-pods settings and local heart rate history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
+    RemoveSettings := SuppressibleMsgBox('Also remove your super-airpods settings and local heart rate history?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2,
       IDNO) = IDYES;
     StopApps;
     LogBluetoothDevices('uninstall: before');

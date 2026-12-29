@@ -8,6 +8,14 @@ use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE
 
 use super::*;
 
+#[test]
+fn restart_expires_with_boot_even_when_service_did_not_start() {
+    assert!(restart_required(true, true, || true));
+    assert!(!restart_required(true, true, || false));
+    assert!(!restart_required(false, true, || true));
+    assert!(restart_required(true, false, || panic!("legacy install has no marker")));
+}
+
 /// A message-mode pipe server in this process, standing in for the service.
 struct Server(HANDLE);
 
@@ -87,15 +95,25 @@ fn no_startup_update_replays_hd_voice_and_reconnects() {
     let advert = Advert { address: 0x40DA_5C66_8CB3, kind: 1, rssi: -61, data: vec![0x07, 0x19, 0x01, 0x14, 0x20] };
     server.send(&FromService::Advert(advert.clone()));
     assert_eq!(next(&rx), Change::Advert(advert));
-    client.retry();
+    assert!(!client.retry(), "never queue a takeover in Running");
+    server.send(&FromService::State { state: ServiceState::Native, detail: String::new() });
+    assert_eq!(next(&rx), Change::State { state: State::Native, detail: String::new() });
+    assert!(client.retry());
+    assert!(!client.retry(), "one request per Native episode");
     assert_eq!(server.recv(), ToService::Retry);
-    assert_eq!(client.state(), (Some(State::Running), String::new()));
+    for state in [ServiceState::Starting, ServiceState::Running] {
+        server.send(&FromService::State { state, detail: String::new() });
+        assert_eq!(next(&rx), Change::State { state: state.into(), detail: String::new() });
+        assert!(!client.retry());
+    }
     assert_eq!(client.update(), update);
 
     // The service restarts: the client reopens the pipe after 1 s and says only HD voice again.
     let start = Instant::now();
     drop(server);
     let server = Server::new(&name);
+    assert_eq!(next(&rx), Change::State { state: State::NotRunning, detail: String::new() });
+    assert!(!client.retry());
     server.accept();
     assert!(start.elapsed() >= Duration::from_millis(900), "{:?}", start.elapsed());
     assert_eq!(server.recv(), ToService::SetHdVoice { address: 0x1122_3344_5566, on: true });

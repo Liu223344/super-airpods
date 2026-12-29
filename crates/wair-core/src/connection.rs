@@ -10,6 +10,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -39,7 +40,7 @@ pub trait Platform: Send + Sync + 'static {
     fn is_up(&self, address: u64) -> bool;
     fn is_listed(&self, address: u64) -> bool;
     fn product_id(&self, address: u64) -> u16;
-    /// Reads the link again (after an open failed with 1167); a change comes back as
+    /// Reads the link again after a timeout or an open failure; a change comes back as
     /// [`ConnectionManager::link_changed`].
     fn recheck(&self, address: u64);
     /// Opens an AAP channel through the service; the error is a Win32 code.
@@ -140,6 +141,7 @@ enum Command {
     Link(Option<u64>),
     Connect(u64, Sender<bool>),
     Follow(u64),
+    ControlChanged,
     DisconnectBegin(Option<u64>, Sender<Option<u64>>),
     DisconnectFailed(u64),
     CaseOpened(u64),
@@ -157,6 +159,8 @@ struct Shared {
     timings: Timings,
     tx: Mutex<Sender<Command>>,
     current: Mutex<Current>,
+    control_ready: AtomicBool,
+    open_errors: Mutex<HashMap<u64, u32>>,
     idle: Mutex<HashMap<u64, IdleReason>>,
     /// Pairs with a pending retry, for readers off the worker.
     retrying: Mutex<HashSet<u64>>,
@@ -184,8 +188,21 @@ impl ConnectionManager {
         timings: Timings,
         listener: impl Fn(ManagerEvent) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_with_control(profile, platform, timings, true, listener)
+    }
+
+    /// A service-backed runtime starts paused until the engine reports Running.
+    pub fn start_with_control(
+        profile: Arc<Profile>,
+        platform: Arc<dyn Platform>,
+        timings: Timings,
+        ready: bool,
+        listener: impl Fn(ManagerEvent) + Send + Sync + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
+            control_ready: AtomicBool::new(ready),
+            open_errors: Mutex::default(),
             profile,
             platform,
             listener: Arc::new(listener),
@@ -224,6 +241,17 @@ impl ConnectionManager {
     }
 
     pub fn last_used(&self) -> Option<u64> { self.shared.profile.last_used() }
+
+    pub fn control_ready(&self) -> bool { self.shared.control_ready.load(Ordering::Acquire) }
+
+    /// Never page or touch Windows audio while the adapter belongs to Windows.
+    pub fn set_control_ready(&self, ready: bool) {
+        if self.shared.control_ready.swap(ready, Ordering::AcqRel) != ready {
+            self.shared.post(Command::ControlChanged);
+        }
+    }
+
+    pub fn open_error(&self, address: u64) -> Option<u32> { lock(&self.shared.open_errors).get(&address).copied() }
 
     /// A retry is pending, as opposed to waiting for a first attach.
     pub fn is_retrying(&self, address: u64) -> bool { lock(&self.shared.retrying).contains(&address) }
@@ -266,6 +294,24 @@ impl ConnectionManager {
                 }
             })
             .collect()
+    }
+
+    /// Refresh the Windows link before a user-confirmed, disruptive adapter takeover.
+    pub fn any_link_up(&self) -> bool {
+        let platform = &self.shared.platform;
+        for d in platform.devices() {
+            platform.recheck(d.address);
+        }
+        platform.devices().iter().any(|d| d.up)
+    }
+
+    /// Before paging again or reporting failure, ask Windows whether a link-up
+    /// event was lost. Do not disturb a link already known to be up.
+    pub fn recheck_missing_link(&self, address: u64) {
+        let platform = &self.shared.platform;
+        if !platform.is_up(address) && platform.is_listed(address) {
+            platform.recheck(address);
+        }
     }
 
     /// The link of a paired pair went up or down (from the Bluetooth link's notifications).
@@ -534,6 +580,22 @@ impl Worker {
     fn handle(&mut self, c: Command) {
         match c {
             Command::Link(a) => self.on_link(a),
+            Command::ControlChanged => {
+                self.timers.clear();
+                self.retries.clear();
+                lock(&self.shared.retrying).clear();
+                lock(&self.shared.open_errors).clear();
+                // Do not steal an existing session or undo a deliberate Disconnect.
+                if self.shared.control_ready.load(Ordering::Acquire) && self.attached().is_none() {
+                    for d in self.platform().devices() {
+                        if self.idle(d.address) == IdleReason::AttachGaveUp {
+                            self.set_idle(d.address, IdleReason::None, "service running");
+                        }
+                    }
+                    self.attach_other_up(0);
+                }
+                self.emit(ManagerEvent::DevicesChanged);
+            }
             Command::Connect(a, reply) => {
                 let r = self.connect(a);
                 let _ = reply.send(r);
@@ -600,6 +662,7 @@ impl Worker {
         );
         if let Some(a) = address {
             self.remove_retry(a);
+            lock(&self.shared.open_errors).remove(&a);
             if !up {
                 self.set_idle(a, IdleReason::None, "link down");
                 if self.attached_address() == Some(a) {
@@ -638,7 +701,7 @@ impl Worker {
     }
 
     fn connect(&mut self, a: u64) -> bool {
-        if self.stopped {
+        if self.stopped || !self.shared.control_ready.load(Ordering::Acquire) {
             return false;
         }
         self.set_idle(a, IdleReason::None, "user connect");
@@ -657,7 +720,8 @@ impl Worker {
 
     /// Never pages.
     fn follow(&mut self, a: u64, why: &str) {
-        if self.attached_address() == Some(a) || !self.platform().is_up(a) || self.idle(a) == IdleReason::UserDisconnected {
+        if !self.shared.control_ready.load(Ordering::Acquire) || self.attached_address() == Some(a)
+            || !self.platform().is_up(a) || self.idle(a) == IdleReason::UserDisconnected {
             log::info!("follow {} ({why}): nothing to do", mac(a));
             return;
         }
@@ -683,9 +747,13 @@ impl Worker {
         Some(a)
     }
 
-    fn can_auto_attach(&self, a: u64) -> bool { a != 0 && self.platform().is_up(a) && self.idle(a) == IdleReason::None }
+    fn can_auto_attach(&self, a: u64) -> bool {
+        a != 0 && self.shared.control_ready.load(Ordering::Acquire) && self.platform().is_up(a) && self.idle(a) == IdleReason::None
+    }
 
-    fn can_retry(&self, a: u64) -> bool { self.platform().is_up(a) && self.idle(a) != IdleReason::UserDisconnected }
+    fn can_retry(&self, a: u64) -> bool {
+        self.shared.control_ready.load(Ordering::Acquire) && self.platform().is_up(a) && self.idle(a) != IdleReason::UserDisconnected
+    }
 
     /// One attempt now; on failure the next retry is scheduled. `new_series` restarts the count.
     fn attach(&mut self, a: u64, reason: &str, new_series: bool) -> bool {
@@ -705,7 +773,6 @@ impl Worker {
     }
 
     fn retry_entry(&mut self, a: u64) -> &mut Retry {
-        lock(&self.shared.retrying).insert(a);
         self.retries.entry(a).or_insert(Retry { attempts: 0, no_reports: 0, serial: 0 })
     }
 
@@ -736,6 +803,7 @@ impl Worker {
         }
         retry.serial = serial;
         log::info!("attach {}: retry {}/{} in {delay} ms", mac(a), retry.attempts, RETRY_DELAYS_MS.len());
+        lock(&self.shared.retrying).insert(a);
         self.timers.push(Reverse((Instant::now() + self.shared.timings.ms(delay), a, serial)));
     }
 
@@ -744,6 +812,8 @@ impl Worker {
         let reason = format!("retry {}/{}", retry.attempts, RETRY_DELAYS_MS.len());
         if self.attached().is_some() {
             log::info!("attach {}: {reason} skipped, a session is attached", mac(a));
+            self.remove_retry(a);
+            self.emit(ManagerEvent::DevicesChanged);
             return;
         }
         if self.stopped || !self.can_retry(a) {
@@ -757,16 +827,19 @@ impl Worker {
     }
 
     fn try_attach(&mut self, a: u64, reason: &str) -> bool {
-        if self.stopped {
+        if self.stopped || !self.shared.control_ready.load(Ordering::Acquire) {
             return false;
         }
+        lock(&self.shared.open_errors).remove(&a);
         if !self.platform().is_listed(a) {
             log::warn!("attach {} ({reason}): no AAP service device", mac(a));
             return false;
         }
+        log::info!("attach {} ({reason}): engine running, link={}, calling open_aap", mac(a), self.platform().is_up(a));
         let transport = match self.platform().open_aap(a) {
             Ok(t) => t,
             Err(code) => {
+                lock(&self.shared.open_errors).insert(a, code);
                 log::warn!("attach {} ({reason}): open failed, Win32 error {code}, up={}", mac(a), self.platform().is_up(a));
                 if code == ERROR_DEVICE_NOT_CONNECTED {
                     // The service sees no link: correct a stale "up" so the next real link-up raises an event.
@@ -775,6 +848,10 @@ impl Worker {
                 return false;
             }
         };
+        if !self.shared.control_ready.load(Ordering::Acquire) || !self.platform().is_up(a) {
+            log::info!("attach {} ({reason}): service or link changed during open", mac(a));
+            return false;
+        }
         log::info!("attach {} ({reason}): opened", mac(a));
         // Before the session reads the remembered capabilities and pod settings.
         self.check_pairing(a);
@@ -808,6 +885,10 @@ impl Worker {
         }));
         let model = session.state().model_number.clone();
         self.seed_host_settings(a, model.as_deref());
+        // Keep failed-open and no-report counters until Ready, but invalidate any
+        // pending timer and clear the UI's retry flag before publishing the session.
+        if let Some(retry) = self.retries.get_mut(&a) { retry.serial = 0; }
+        lock(&self.shared.retrying).remove(&a);
         lock(&self.shared.current).session = Some(Attached { id, session });
         if let Err(e) = self.profile().set_last_used(a) {
             // Kept in memory and written with the next settings change; the attach goes on.
@@ -816,7 +897,7 @@ impl Worker {
         self.set_idle(a, IdleReason::None, "attached");
         self.emit(ManagerEvent::Attached(a));
         let shared = self.shared.clone();
-        thread::Builder::new().name("conn-hands-free".into()).spawn(move || hands_free_on_attach(&shared, a)).expect("spawn");
+        thread::Builder::new().name("conn-hands-free".into()).spawn(move || hands_free_on_attach(&shared, a, id)).expect("spawn");
         self.emit(ManagerEvent::DevicesChanged);
         true
     }
@@ -877,18 +958,17 @@ impl Worker {
         self.attach_other_up(a);
     }
 
-    /// Reopens only the AAP session (the audio link stays up), at most 3 times in a row, then marks
-    /// the pair AttachGaveUp without slow retries. A new retry series restarts the count.
+    /// Reopen AAP only. After three silent sessions switch to the slow retry timer,
+    /// while the engine is Running and the audio link is still up.
     fn reattach_after_no_report(&mut self, a: u64) {
         let retry = self.retry_entry(a);
         retry.no_reports += 1;
         let no_reports = retry.no_reports;
         if no_reports >= NO_REPORT_SESSIONS {
-            log::warn!("attach {}: no initial report in {NO_REPORT_SESSIONS} sessions in a row; giving up", mac(a));
+            log::warn!("attach {}: no initial report in {NO_REPORT_SESSIONS} sessions; slow retry", mac(a));
             lock(&self.shared.current).reattaching = None;
-            self.remove_retry(a);
-            self.set_idle(a, IdleReason::AttachGaveUp, "no initial report");
-            self.attach_other_up(a);
+            self.retry_entry(a).attempts = RETRY_DELAYS_MS.len();
+            self.schedule_retry(a);
             return;
         }
         let attached = self.attach(a, &format!("no initial report, session {}/{NO_REPORT_SESSIONS}", no_reports + 1), false);
@@ -972,9 +1052,11 @@ impl Worker {
 /// From the attach until Windows' Hands-Free is turned off for a pair that still has it on.
 const HANDS_FREE_SETTLE_MS: u64 = 10_000;
 
-fn hands_free_on_attach(shared: &Shared, a: u64) {
-    let attached_id = || lock(&shared.current).session.as_ref().map(|s| (s.id, s.session.clone()));
-    let Some((id, session)) = attached_id() else { return };
+fn hands_free_on_attach(shared: &Shared, a: u64, id: u64) {
+    // Do not bind a delayed task to whichever pair happens to be active when it starts.
+    let current = || lock(&shared.current).session.as_ref()
+        .filter(|s| s.id == id && s.session.address() == a).map(|s| s.session.clone());
+    let Some(session) = current() else { return };
     let mut settings = shared.profile.host_settings(a);
     let hd_voice = shared.hd_voice_on(a, &settings);
     shared.emit(ManagerEvent::HdVoiceChanged(a, hd_voice));
@@ -983,7 +1065,7 @@ fn hands_free_on_attach(shared: &Shared, a: u64) {
     // off during that leaves the stereo output without sound until Hands-Free connects again.
     if disable && shared.platform.hands_free_enabled(a) {
         log::info!("hands-free {}: on in Windows, turned off once its audio is set up", mac(a));
-        let same = || attached_id().is_some_and(|(now, _)| now == id);
+        let same = || current().is_some();
         // Also not during a call: that would leave the stereo output paused for good.
         loop {
             thread::sleep(shared.timings.ms(HANDS_FREE_SETTLE_MS));

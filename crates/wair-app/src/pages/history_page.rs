@@ -128,9 +128,13 @@ fn inspect(x: f32, w: f32, data: &[Reading], a: u32, b: u32) -> Option<Reading> 
     let f = ((x - PAD) / width).clamp(0., 1.);
     let second = a + (f * (b - a) as f32).round() as u32;
     let r = data[nearest(data, second)];
-    // Do not report a distant reading in an unrecorded stretch of the day.
+    // Snap near an actual point, or between readings joined by a drawn segment.
+    // A fixed time tolerance alone covers the entire plot at maximum zoom.
     let distance = (x - PAD - fraction(r.second, a, b) * width).abs();
-    (distance <= 12. || r.second.abs_diff(second) <= GAP / 2).then_some(r)
+    if distance <= 6. { return Some(r); }
+    let at = a as f32 + f * (b - a) as f32;
+    let next = data.partition_point(|sample| (sample.second as f32) < at);
+    (next > 0 && next < data.len() && data[next].second - data[next - 1].second <= GAP).then_some(r)
 }
 
 /// Keep the extrema in each horizontal bucket, in time order. The list retains all samples.
@@ -152,9 +156,8 @@ fn series(data: &[Reading]) -> Vec<Vec<Reading>> {
             if data[j].bpm > data[high].bpm { high = j; }
             j+=1;
         }
-        let mut prev = None;
         for k in [i, low.min(high), low.max(high), j-1] {
-            if prev != Some(k) { line.push(data[k]); prev = Some(k); }
+            if line.last() != Some(&data[k]) { line.push(data[k]); }
         }
         i = j;
     }
@@ -316,7 +319,7 @@ pub fn history_page(tl: &Timeline, p: &Pal) -> Vec<El> {
         let key = if save { "csv.export" } else { "csv.import" };
         let button = ui::subtle(key, &t(key), p).flex_basis(0.).grow(1.);
         if tl.busy() || (save && day.samples.is_empty() && day.previous.is_none() && day.next.is_none()) {
-            return button.opacity(0.45);
+            return button.disabled(true).opacity(0.45);
         }
         button.on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let tl = &mut s.timeline;
@@ -435,6 +438,21 @@ mod tests {
         assert!(series(&[]).is_empty());
         tl.reset_chart();
         assert_eq!(tl.window(20100), (0, DAY));
+    }
+
+    #[test]
+    fn hovering_blank_space_at_maximum_zoom_does_not_invent_a_nearby_point() {
+        let r = Reading { second: 100, bpm: 75 };
+        assert_eq!(inspect(PAD, 300., &[r], 100, 110), Some(r));
+        assert_eq!(inspect(293., 300., &[r], 100, 110), None);
+        let later = Reading { second: 110, bpm: 85 };
+        assert_eq!(inspect(190., 300., &[r, later], 100, 110), Some(later));
+    }
+
+    #[test]
+    fn repeated_equal_samples_render_as_a_visible_dot() {
+        let r = Reading { second: 100, bpm: 75 };
+        assert_eq!(series(&[r, r, r]), vec![vec![r]]);
     }
 
     #[test]

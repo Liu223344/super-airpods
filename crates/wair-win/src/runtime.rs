@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use wair_core::connection::{ConnectionManager, KnownDevice, ManagerEvent, Platform};
 use wair_core::glance::{Glance, Glimpse};
-use wair_core::nearby::{Nearby, NearbyEvent, NearbyHost, OfferState};
+use wair_core::nearby::{Nearby, NearbyEvent, NearbyHost};
 use wair_core::profile::Profile;
 use wair_core::proximity::BlockCipher;
 use wair_core::session::Timings;
@@ -48,7 +48,9 @@ pub enum Connected {
     Yes,
     /// Cancelled, or another Connect of the pair is under way: nothing to tell the user.
     Quiet,
-    /// No link or no attach within the budget.
+    /// A Windows link exists, but the service cannot control the pair yet.
+    ControlUnavailable,
+    /// No link within the budget.
     Failed,
     /// The link came up and closed again at once (issue #37: often an authentication failure
     /// that pairing again fixes).
@@ -151,6 +153,11 @@ impl Parts {
         self.moved.notify_all();
     }
 
+    fn recheck_missing_link(&self, address: u64) {
+        if lock(&self.connects).cancelled.contains(&address) { return; }
+        if let Some(manager) = self.manager() { manager.recheck_missing_link(address); }
+    }
+
     /// A pair's link changed: noted for a Connect of it under way.
     fn link_moved(&self, address: u64, up: bool) {
         {
@@ -171,7 +178,7 @@ impl Parts {
         let Some(manager) = self.manager() else { return };
         {
             let mut c = lock(&self.connects);
-            if !manual_only(preference) {
+            if !manager.control_ready() || !manual_only(preference) {
                 c.lids.remove(&address);
                 return;
             }
@@ -215,9 +222,11 @@ impl Parts {
             }
             page();
             let until = if retried { deadline } else { (Instant::now() + retry_after).min(deadline) };
-            self.wait_for(address, until, || {
+            if !self.wait_for(address, until, || {
                 up() || (!renewed && lock(&self.connects).opened.contains(&address))
-            });
+            }) {
+                self.recheck_missing_link(address);
+            }
             if up() { return (true, deadline); }
             if !renewed && lock(&self.connects).opened.contains(&address) {
                 renewed = true;
@@ -238,17 +247,23 @@ impl Parts {
                      attached: impl Fn() -> bool, attach: impl Fn() -> bool, page: impl Fn()) -> bool {
         for attempt in 0..2 {
             if lock(&self.connects).cancelled.contains(&address) { return false; }
-            if attached() { return true; }
             if up() {
                 let until = deadline.max(Instant::now() + Duration::from_secs(3));
-                if attach() { return true; }
-                self.wait_for(address, until, || attached() || !up());
                 if attached() { return true; }
+                if !attach() {
+                    self.wait_for(address, until, || attached() || !up());
+                    if attached() && up() { return true; }
+                } else if up() {
+                    return true;
+                }
             }
             if attempt != 0 || up() || Instant::now() >= deadline
                 || lock(&self.connects).cancelled.contains(&address) { return false; }
             page();
-            if !self.wait_for(address, deadline, &up) { return false; }
+            if !self.wait_for(address, deadline, &up) {
+                self.recheck_missing_link(address);
+                if !up() { return false; }
+            }
         }
         false
     }
@@ -285,6 +300,7 @@ impl NearbyHost for Host {
         Aes128::new(key).ok().map(|c| Box::new(c) as Box<dyn BlockCipher + Send>)
     }
     fn connect_audio(&self, address: u64) -> std::io::Result<()> { audio::connect(address) }
+    fn recheck_link(&self, address: u64) { self.parts.recheck_missing_link(address); }
     fn attach(&self, address: u64) -> bool { self.parts.manager().is_some_and(|m| m.connect(address)) }
     fn attached(&self) -> Option<u64> { self.parts.manager()?.session().map(|s| s.address()) }
 }
@@ -314,6 +330,16 @@ impl Runtime {
         timings: Timings,
         listener: impl Fn(AppEvent) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_with_control(profile, platform, timings, true, listener)
+    }
+
+    pub fn start_with_control(
+        profile: Arc<Profile>,
+        platform: impl FnOnce(WinPlatform) -> Arc<dyn Platform>,
+        timings: Timings,
+        ready: bool,
+        listener: impl Fn(AppEvent) + Send + Sync + 'static,
+    ) -> Self {
         let listener = Arc::new(listener);
         let parts = Arc::new(Parts::default());
 
@@ -338,7 +364,7 @@ impl Runtime {
 
         let (p, l) = (parts.clone(), listener.clone());
         let settings = profile.clone();
-        let manager = Arc::new(ConnectionManager::start(profile.clone(), platform(windows), timings, move |e| {
+        let manager = Arc::new(ConnectionManager::start_with_control(profile.clone(), platform(windows), timings, ready, move |e| {
             match &e {
                 ManagerEvent::LinkChanged(a, up) => {
                     let preference = settings.lock().settings.ui.connect_on_case_open;
@@ -376,7 +402,7 @@ impl Runtime {
                 NearbyEvent::CaseOpened(a) => {
                     p.case_opened(*a);
                     let auto = settings.lock().settings.ui.connect_on_case_open == Some(true);
-                    if auto && let Some(m) = p.manager() { m.on_case_opened(*a); }
+                    if auto && let Some(m) = p.manager() && m.control_ready() { m.on_case_opened(*a); }
                 }
                 _ => {}
             }
@@ -459,7 +485,12 @@ impl Runtime {
     /// the pair's nearby offer when there is one; otherwise asks Windows for the audio link (again
     /// after 6 s), then attaches. A case opening can renew the 10 s budget once. An attach the manager makes on its own counts.
     /// Without `attach` (an adapter AAP cannot use) the link alone is the goal. Blocks.
-    pub fn connect(&self, address: u64, attach: bool) -> Connected {
+    pub fn connect(&self, address: u64, attach: bool) -> Connected { self.request(address, attach, false) }
+
+    pub fn retry_control(&self, address: u64) -> Connected { self.request(address, true, true) }
+
+    fn request(&self, address: u64, attach: bool, control_only: bool) -> Connected {
+        if attach && !self.manager.control_ready() { return Connected::Quiet; }
         let p = &self.parts;
         let mac = wair_core::mac::format(address);
         {
@@ -486,13 +517,17 @@ impl Runtime {
             }
         }
 
-        let offered = attach && self.nearby.offers().iter().any(|o| o.address == address && matches!(o.state, OfferState::Offer | OfferState::Failed));
-        let result = if lock(&p.connects).cancelled.contains(&address) {
+        let cancelled = || lock(&p.connects).cancelled.contains(&address);
+        let result = if cancelled() {
             Connected::Quiet
-        } else if offered {
-            log::info!("connect {mac}: through the nearby offer");
-            self.nearby.connect(address);
-            if attached() { Connected::Yes } else { Connected::Failed }
+        } else if control_only {
+            // A control retry must not page, cycle or disconnect the existing audio link.
+            if !link_up() { Connected::Quiet }
+            else if self.manager.connect(address) && link_up() { Connected::Yes }
+            else if link_up() { Connected::ControlUnavailable }
+            else { Connected::Quiet }
+        } else if attach && self.nearby.connect_if_offered(address, cancelled) {
+            if attached() && link_up() { Connected::Yes } else { Connected::Failed }
         } else if !link_up() && bluetooth::interfaces(&bluetooth::RADIO_INTERFACE).is_empty() {
             Connected::BluetoothOff
         } else {
@@ -509,7 +544,7 @@ impl Runtime {
                 // The link alone: no session to wait for. The manager's hold from a Disconnect goes.
                 self.manager.release(address);
                 if ok || link_up() { Connected::Yes } else { Connected::Failed }
-            } else if attached() || (ok && p.finish_attach(address, deadline, link_up, attached,
+            } else if (attached() && link_up()) || (ok && p.finish_attach(address, deadline, link_up, attached,
                 || self.manager.connect(address), page)) {
                 Connected::Yes
             } else {
@@ -524,7 +559,13 @@ impl Runtime {
             c.came_up.remove(&address);
             (c.cancelled.remove(&address), c.dropped.remove(&address))
         };
-        let result = if result == Connected::Failed && dropped && !link_up() { Connected::Dropped } else { result };
+        let result = match result {
+            Connected::Failed if attach && link_up() => {
+                if attached() { Connected::Yes } else { Connected::ControlUnavailable }
+            }
+            Connected::Failed if dropped => Connected::Dropped,
+            other => other,
+        };
         log::info!("connect {mac}: {result:?}, cancelled {cancelled}");
         if cancelled && result != Connected::Yes { Connected::Quiet } else { result }
     }
@@ -638,6 +679,20 @@ mod tests {
         assert!(!guard.observe(Signal::Link(true), now, false));
         assert!(!guard.observe(Signal::Lid(true), now + Duration::from_secs(10), false));
         assert!(!guard.observe(Signal::Link(false), now + Duration::from_secs(11), false));
+    }
+
+    #[test]
+    fn stale_success_after_link_down_cannot_end_a_connect() {
+        let p = Parts::default();
+        let up = Cell::new(true);
+        let pages = Cell::new(0);
+        let done = p.finish_attach(1, Instant::now() + Duration::from_secs(1),
+            || up.get(), || false, || {
+                if pages.get() == 0 { up.set(false); }
+                true
+            }, || { pages.set(pages.get() + 1); up.set(true); });
+        assert!(done);
+        assert_eq!(pages.get(), 1);
     }
 
     #[test]

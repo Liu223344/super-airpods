@@ -23,7 +23,7 @@ pub use history_page::{Timeline, history_page};
 mod service;
 
 pub use hotkeys_page::{Recording, hotkeys, stop as stop_recording};
-pub use service::{limited_note, restart_needed, update_note};
+pub use service::{Takeover, adapter_note, restart_needed, update_note};
 
 const TONE_MIN: u8 = 15;
 /// "Lower media to" moves in steps of 5, as the TS slider does.

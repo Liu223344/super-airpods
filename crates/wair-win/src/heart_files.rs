@@ -37,7 +37,7 @@ pub fn pick(save: bool, title: &str) -> io::Result<Option<PathBuf>> {
 
 pub fn ask_backup(message: &str) -> Option<bool> {
     let text = wide(message);
-    let title = wide("Super AirPods");
+    let title = wide(concat!("super-airpods ", env!("CARGO_PKG_VERSION")));
     // SAFETY: both NUL-terminated buffers live until the dialog returns.
     match unsafe { MessageBoxW(GetActiveWindow(), text.as_ptr(), title.as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON1) } {
         IDYES => Some(true),
@@ -48,7 +48,7 @@ pub fn ask_backup(message: &str) -> Option<bool> {
 
 pub fn error(message: &str) {
     let text = wide(message);
-    let title = wide("Super AirPods");
+    let title = wide(concat!("super-airpods ", env!("CARGO_PKG_VERSION")));
     // SAFETY: both strings are NUL terminated and kept alive across the call.
     unsafe { MessageBoxW(GetActiveWindow(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR); }
 }

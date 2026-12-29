@@ -2,13 +2,13 @@
 
 <img src="docs/logo.png" alt="" width="82">
 
-# Super AirPods
+# super-airpods
 
 简体中文 · [English (upstream guide)](README.en.md)
 
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
-[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.5/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
+[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.6/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
 
 Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
@@ -37,8 +37,8 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 ## 首次安装
 
-1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.5/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
-2. 使用管理员权限运行安装向导。程序沿用 **wair-pods** 的名称和安装标识，可能覆盖已有版本。如果你正在使用 0.5.4 或更早的版本，请先手动安装一次 0.5.5，旧版仍然检查原项目。
+1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.6/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
+2. 使用管理员权限运行安装向导。super-airpods 沿用旧版的安装标识，会覆盖已有版本。0.5.4 或更早的版本仍检查原项目，请手动下载并安装新版。
 3. 按向导完成安装，如提示重启请重启。首次打开时阅读欢迎页，在 Windows 蓝牙设置中配对 AirPods。
 4. 右键托盘图标进入「设置」，在 Windows 设置页找到「AirPods 充电盒弹窗」和「打开充电盒时连接」。想手动决定何时连接，就关闭后者并从弹窗点「连接」。
 
@@ -51,10 +51,10 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 ```
 
-`0.5.5` 的校验值为
+`0.5.6` 的校验值为
 
 ```text
-92d7d72c6092c522ab011058b0b21400bf3e511900540bd595603e6d178bd9c7
+5291970f9f82ce8e9979b327adeb790c0705caa6d7ee1424ab6ccfeea24b78c0
 ```
 
 </details>
@@ -70,7 +70,7 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 ## 版本更新
 
-如果你已安装此前的 0.5.5 版本，请手动下载本页安装包覆盖安装。同版本号不会触发更新提示。
+已安装 0.5.5 的用户可以在软件中检查更新，也可以下载本页的安装包覆盖安装。
 
 从 0.5.5 开始，后台服务启动时检查一次，之后每 5 小时向 [Liu223344/super-airpods](https://github.com/Liu223344/super-airpods/releases) 查询最新正式版。也可以右键托盘图标，打开「设置 → Windows 设置 → 更新」，点击「检查更新」。
 
@@ -96,9 +96,13 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 AirPods Pro 2、Pro 3 和 AirPods 4 等支持立体声麦克风通道的型号，可在游戏里选择 `Headset (A2DP, …)` 作为输入。较早机型使用 Windows 免提通道时，开麦后播放声音可能变成单声道。要保持立体声，也可以将游戏输入改为电脑自带麦克风。
 
-**Windows 能听歌，软件却一直显示正在重新连接？**
+**Windows 能听歌，软件却显示控制未就绪？**
 
-Windows 音频连接和耳机控制通道可以处于不同状态。先确认安装时后台服务是否成功配置，再检查设备管理器中的蓝牙适配器有无报错。完整功能需要兼容的 USB 蓝牙适配器，包括部分内置型号。其他适配器可能只能使用部分功能。请勿随意禁用或删除蓝牙设备。
+Windows 的音频连接和耳机控制通道可以处于不同状态。请按首页提示处理。
+
+- **蓝牙已交回 Windows · B2**。后台服务在多次接管失败后切回了系统驱动。将双耳放回盒中并合盖，等 Windows 显示耳机断开。必要时点「重新检测耳机连接」。准备好有线鼠标或触控板，点「重新接管蓝牙适配器」并确认。切换驱动会让所有蓝牙设备短暂断开。等接管完成后再取出耳机连接。
+- **Windows 已连接，控制未就绪**。如果有「重试控制连接」按钮，可单独重试耳机控制通道，无需断开音频。反馈问题时请附上显示的 AAP 错误码。
+- **受限模式 · B3**。完整功能需要兼容的 USB 蓝牙适配器，包括部分内置型号。无需反复重新配对。
 
 **为什么从 Windows 设置点连接后又断开？**
 
@@ -119,8 +123,8 @@ Windows 音频连接和耳机控制通道可以处于不同状态。先确认安
 安装程序包含客户端、后台服务和 USBip 组件。在兼容设备上，后台服务通过 WinUSB 接管蓝牙适配器，再将它作为虚拟适配器交回 Windows。仅退出托盘程序不会撤销驱动配置。
 
 1. 如果蓝牙键鼠失灵，先使用有线键鼠或触控板。
-2. 在应用内打开「Windows 设置」，点击最下方的「卸载 wair-pods」，再点击「确认卸载」打开卸载向导。要保留心率记录，请在询问是否删除设置和记录时选择「否」。
-3. 如果应用无法启动，打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **wair-pods**，选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
+2. 在应用内打开「Windows 设置」，点击最下方的「卸载 super-airpods」，再点击「确认卸载」打开卸载向导。要保留心率记录，请在询问是否删除设置和记录时选择「否」。
+3. 如果应用无法启动，打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **super-airpods**（旧版为 **wair-pods**），选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
 4. 重启电脑并检查蓝牙。如果仍有异常，请记录设备管理器中的错误代码，并使用电脑厂商提供的对应型号蓝牙驱动进行修复。
 
 ## 从源码构建
@@ -135,10 +139,10 @@ cargo test --locked
 .\build.ps1
 ```
 
-安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.5`。
+安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.6`。
 
 ## 项目来源与许可
 
-Super AirPods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md)。本仓库独立维护，安装包保留原程序名称。
+Super AirPods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md)。本仓库独立维护，安装包文件名保留为 wair-pods-Setup.exe，以兼容旧版更新器。
 
 项目按 [GPL-3.0](LICENSE) 发布，第三方组件及许可见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。本项目与 Apple Inc. 无隶属关系，未获其赞助或认可。AirPods 等商标归各自权利人所有。
