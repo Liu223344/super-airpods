@@ -62,10 +62,14 @@ pub enum Connected {
 #[derive(Default)]
 struct ManualLid {
     open: Option<Instant>,
+    consumed: bool,
     unsolicited: Option<Instant>,
 }
 
 enum Signal { Link(bool), Lid(bool) }
+
+// Missing preference means leave Windows in control, not enforce manual-only links.
+fn manual_only(preference: Option<bool>) -> bool { preference == Some(false) }
 
 impl ManualLid {
     fn observe(&mut self, signal: Signal, now: Instant, requested: bool) -> bool {
@@ -74,11 +78,13 @@ impl ManualLid {
             Signal::Link(true) if !requested => { self.unsolicited.get_or_insert(now); }
             Signal::Link(true) => self.unsolicited = None,
             Signal::Lid(true) => { self.open.get_or_insert(now); }
-            Signal::Lid(false) => self.open = None,
+            Signal::Lid(false) => { self.open = None; self.consumed = false; }
         }
         if requested { self.unsolicited = None; }
         let recent = |t| now.saturating_duration_since(t) < Duration::from_secs(5);
-        if self.open.is_some_and(recent) && self.unsolicited.is_some_and(recent) {
+        if !self.consumed && self.open.is_some_and(recent) && self.unsolicited.is_some_and(recent) {
+            // Consume this lid opening. A quick Windows reconnect must not loop.
+            self.consumed = true;
             self.unsolicited = None;
             return true;
         }
@@ -154,11 +160,11 @@ impl Parts {
         self.moved();
     }
 
-    fn manual_signal(self: &Arc<Self>, address: u64, signal: Signal, auto: bool) {
+    fn manual_signal(self: &Arc<Self>, address: u64, signal: Signal, preference: Option<bool>) {
         let Some(manager) = self.manager() else { return };
         {
             let mut c = lock(&self.connects);
-            if auto {
+            if !manual_only(preference) {
                 c.lids.remove(&address);
                 return;
             }
@@ -306,8 +312,8 @@ impl Runtime {
         let manager = Arc::new(ConnectionManager::start(profile.clone(), platform(windows), timings, move |e| {
             match &e {
                 ManagerEvent::LinkChanged(a, up) => {
-                    let auto = settings.lock().settings.ui.connect_on_case_open == Some(true);
-                    p.manual_signal(*a, Signal::Link(*up), auto);
+                    let preference = settings.lock().settings.ui.connect_on_case_open;
+                    p.manual_signal(*a, Signal::Link(*up), preference);
                     if let Some(n) = p.nearby() {
                         n.link_changed(*a, *up);
                     }
@@ -335,8 +341,8 @@ impl Runtime {
         let nearby = Arc::new(Nearby::start(host, timings, move |e| {
             match &e {
                 NearbyEvent::CaseUpdated(adv) => {
-                    let auto = settings.lock().settings.ui.connect_on_case_open == Some(true);
-                    p.manual_signal(adv.address, Signal::Lid(adv.lid_open && adv.bud_in_case), auto);
+                    let preference = settings.lock().settings.ui.connect_on_case_open;
+                    p.manual_signal(adv.address, Signal::Lid(adv.lid_open && adv.bud_in_case), preference);
                 }
                 NearbyEvent::CaseOpened(a) => {
                     p.case_opened(*a);
@@ -548,6 +554,13 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
+    fn windows_links_are_left_alone_by_default() {
+        assert!(!manual_only(None));
+        assert!(!manual_only(Some(true)));
+        assert!(manual_only(Some(false)));
+    }
+
+    #[test]
     fn manual_lid_rejects_unsolicited_links_in_both_orders() {
         let now = Instant::now();
         for (first, second) in [(Signal::Link(true), Signal::Lid(true)), (Signal::Lid(true), Signal::Link(true))] {
@@ -555,6 +568,17 @@ mod tests {
             assert!(!guard.observe(first, now, false));
             assert!(guard.observe(second, now + Duration::from_millis(300), false));
             assert!(!guard.observe(Signal::Lid(true), now + Duration::from_secs(1), false));
+        }
+    }
+
+    #[test]
+    fn same_lid_cannot_drop_a_reconnected_link_twice() {
+        let now = Instant::now();
+        let mut guard = ManualLid::default();
+        assert!(!guard.observe(Signal::Lid(true), now, false));
+        assert!(guard.observe(Signal::Link(true), now, false));
+        for signal in [Signal::Link(false), Signal::Link(true), Signal::Lid(true)] {
+            assert!(!guard.observe(signal, now + Duration::from_secs(1), false));
         }
     }
 
