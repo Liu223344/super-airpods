@@ -1,4 +1,4 @@
-; wair-pods installer (Inno Setup 6). Built by ..\build.ps1, which passes /DAppVersion.
+﻿; wair-pods installer (Inno Setup 6). Built by ..\build.ps1, which passes /DAppVersion.
 #ifndef AppVersion
   #error AppVersion is not defined: build with build.ps1
 #endif
@@ -165,6 +165,8 @@ var
   BitLockerSuspendedByRun: Boolean;
   // This run installed usbip-win2, which works only after a restart.
   UsbipJustInstalled: Boolean;
+  // A failed child installer may have left usbip.exe behind. Re-check on Retry.
+  UsbipFailed: Boolean;
   // The stamp of the service files MoveServiceFilesAside renamed ('' = none moved, or moved back).
   MovedAsideStamp: String;
   // The files are installed (ssPostInstall reached): no rollback can take the new service files away any more.
@@ -427,6 +429,39 @@ begin
   Result := RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\' + ServiceName);
 end;
 
+function UserUILanguage: Word;
+  external 'GetUserDefaultUILanguage@kernel32.dll stdcall';
+
+function UsbipError(Code: Integer; Started: Boolean): String;
+var
+  Chinese: Boolean;
+begin
+  Chinese := (UserUILanguage and $3FF) = 4;
+  if not Started then begin
+    if Chinese then Result := '无法启动 USBip 安装程序。'
+    else Result := 'Could not start the USBip installer. ';
+    Result := Result + SysErrorMessage(Code);
+  end else if Code = 7 then begin
+    if Chinese then
+      Result := 'USBip 安装准备失败（错误 7）。请退出使用 USBip 的程序。确认其他软件不再需要旧版 USBip 后，在 Windows 设置的“已安装的应用”中卸载 USBip，重启后重试。'
+    else
+      Result := 'USBip setup blocked (error 7). Close apps using USBip. If no other app needs the old USBip, ' +
+        'uninstall USBip in Windows Settings > Apps, restart Windows and try again.';
+  end else if Code = 8 then begin
+    if Chinese then Result := 'USBip 需要重启（错误 8）。请重启 Windows 后重试。'
+    else Result := 'USBip needs a restart (error 8). Restart Windows and try again.';
+  end else if Code = 0 then begin
+    if Chinese then Result := '未找到 USBip 程序文件，请检查 USBip 的安装位置。'
+    else Result := 'USBip finished but usbip.exe was not found. Check its installation folder.';
+  end else begin
+    if Chinese then Result := Format('USBip 安装失败（错误 %d）。', [Code])
+    else Result := Format('USBip installation failed (error %d).', [Code]);
+  end;
+  if Chinese then Result := Result + #13#10 + '安装日志：'
+  else Result := Result + #13#10 + 'Setup log: ';
+  Result := Result + ExpandConstant('{log}');
+end;
+
 // Installs the bundled usbip-win2 and records it for Uninstall. Returns '' on success, else the error to show.
 function InstallUsbip: String;
 var
@@ -443,11 +478,10 @@ begin
     // No desktop shortcut: usbip-win2 is a part of wair-pods, not an app the user opens.
     if not Exec(ExpandConstant('{tmp}\' + UsbipSetup), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MERGETASKS="!desktopicon" ' +
       '/LOG="' + LogFile + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-      Result := 'Setup could not install a part wair-pods needs for Bluetooth (usbip-win2): ' + SysErrorMessage(Code) +
-        ' Nothing was installed.'
+      Result := UsbipError(Code, False)
     else begin
       Log(Format('usbip-win2 installer exit code: %d', [Code]));
-      if UsbipInstalled then begin
+      if (Code = 0) and UsbipInstalled then begin
         UsbipJustInstalled := True;
         if not RegWriteDWordValue(HKLM64, WPodsKey, 'UsbipInstalledByWPods', 1) then
           Log('Could not record HKLM64\SOFTWARE\WPods\UsbipInstalledByWPods.');
@@ -456,8 +490,7 @@ begin
         if LoadStringsFromFile(LogFile, Lines) then
           for I := 0 to GetArrayLength(Lines) - 1 do
             Log('usbip-win2: ' + Lines[I]);
-        Result := Format('Setup could not install a part wair-pods needs for Bluetooth (usbip-win2, error %d). ' +
-          'Nothing was installed.', [Code]);
+        Result := UsbipError(Code, True);
       end;
     end;
   finally
@@ -860,8 +893,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not UsbipInstalled then
+  if UsbipFailed or not UsbipInstalled then begin
     Result := InstallUsbip;
+    UsbipFailed := Result <> '';
+  end;
 end;
 
 // Ends the app (wair-pods.exe, or the C# version's WPods.exe) from this install folder if Restart Manager did not

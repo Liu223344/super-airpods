@@ -73,8 +73,9 @@ impl Archive {
         }
         if days.is_empty() { return Err(invalid()); }
         fs::create_dir_all(&self.dir)?;
-        let mut count = 0;
-        for (date, data) in days {
+        // Validate every affected local day before appending anything. Keep only
+        // unmatched readings in memory, not an encrypted copy of the whole archive.
+        for (&date, data) in &mut days {
             let file = self.file(date);
             let mut existing = HashMap::<(u32,u8),usize>::new();
             if file.try_exists()? {
@@ -83,10 +84,18 @@ impl Archive {
                 for r in old { *existing.entry((r.second,r.bpm)).or_default() += 1; }
             }
             // A sensor can legitimately emit two equal measurements in the same second.
+            data.retain(|r| {
+                let Some(n) = existing.get_mut(&(r.second, r.bpm)) else { return true };
+                if *n == 0 { return true; }
+                *n -= 1;
+                false
+            });
+        }
+        let mut count = 0;
+        for (date, data) in days {
+            let file = self.file(date);
             let mut additions = String::new();
             for r in data {
-                let n = existing.entry((r.second,r.bpm)).or_default();
-                if *n > 0 { *n -= 1; continue; }
                 additions.push_str(&encode(r)?);
                 count += 1;
             }
@@ -137,6 +146,25 @@ pub fn backup_before_uninstall() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn corrupt_later_day_does_not_leave_a_partial_import_or_replace_a_backup() {
+        let root = std::env::temp_dir().join(format!("super-csv-corrupt-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = root.join("profile/app/heart");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("20240202.hr"), "incomplete").unwrap();
+        let dest = Archive::open(dir);
+        let csv = root.join("backup.csv");
+        let original = "Date,Time,BPM\n2024-02-01,00:00:00,75\n2024-02-02,00:00:01,80\n";
+        fs::write(&csv, original).unwrap();
+        assert!(dest.export_csv(&csv).is_err());
+        assert_eq!(fs::read_to_string(&csv).unwrap(), original);
+        assert!(dest.import_csv(&csv).is_err());
+        let partial = dest.file(20240201).exists();
+        fs::remove_dir_all(root).unwrap();
+        assert!(!partial);
+    }
+
     #[test]
     fn csv_round_trip_keeps_duplicates_and_rejects_invalid_rows_before_writing() {
         let dir = std::env::temp_dir().join(format!("super-csv-{}-{}",std::process::id(),
