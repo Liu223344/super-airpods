@@ -540,7 +540,7 @@ fn cancel(s: &mut PopupState) {
     }
     if let (true, Some(core)) = (s.live, backend::get()) {
         if let Some(d) = s.devices.get(s.active) { core.cancel_connect(d.address); }
-        core.cancel_offer();
+        else { core.cancel_offer(); }
     }
 }
 

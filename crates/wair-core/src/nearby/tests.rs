@@ -87,9 +87,12 @@ struct World {
     attached: Option<u64>,
     /// What `connect_audio` does: bring the link up.
     link_on_connect: bool,
+    link_on_second: bool,
+    drop_on_attach: bool,
     /// What `attach` answers.
     attach_ok: bool,
     connect_calls: u32,
+    attach_calls: u32,
 }
 
 #[derive(Default)]
@@ -112,7 +115,7 @@ impl NearbyHost for FakeHost {
         let up = {
             let mut w = self.w();
             w.connect_calls += 1;
-            w.link_on_connect
+            w.link_on_connect || (w.link_on_second && w.connect_calls == 2)
         };
         if up {
             self.w().devices.iter_mut().filter(|d| d.address == address).for_each(|d| d.link_up = true);
@@ -126,6 +129,13 @@ impl NearbyHost for FakeHost {
 
     fn attach(&self, address: u64) -> bool {
         let mut w = self.w();
+        w.attach_calls += 1;
+        if std::mem::take(&mut w.drop_on_attach) {
+            w.devices[0].link_up = false;
+            drop(w);
+            self.nearby().link_changed(address, false);
+            return false;
+        }
         if w.attach_ok {
             w.attached = Some(address);
         }
@@ -397,6 +407,29 @@ fn connect_waits_for_the_link_then_attaches() {
 }
 
 #[test]
+fn sleeping_buds_get_one_more_audio_request() {
+    let rig = Rig::new(false);
+    rig.host.w().link_on_second = true;
+    rig.host.w().attach_ok = true;
+    rig.send(Advert::default());
+    rig.nearby.connect(ADDRESS);
+    assert_eq!(rig.state(), Some(OfferState::Connected));
+    assert_eq!(rig.host.w().connect_calls, 2);
+}
+
+#[test]
+fn link_dropped_during_attach_is_recovered() {
+    let rig = Rig::new(false);
+    rig.host.w().link_on_connect = true;
+    rig.host.w().drop_on_attach = true;
+    rig.host.w().attach_ok = true;
+    rig.send(Advert::default());
+    rig.nearby.connect(ADDRESS);
+    assert_eq!(rig.state(), Some(OfferState::Connected));
+    assert_eq!(rig.host.w().connect_calls, 2);
+}
+
+#[test]
 fn no_link_within_the_budget_fails_and_retry_connects_again() {
     let rig = Rig::new(false);
     rig.send(Advert::default());
@@ -428,6 +461,38 @@ fn an_attach_that_lands_later_still_counts() {
     rig.nearby.connect(ADDRESS);
     late.join().unwrap();
     assert_eq!(rig.state(), Some(OfferState::Connected));
+}
+
+#[test]
+fn retry_on_an_existing_link_skips_audio_paging() {
+    let rig = Rig::new(false);
+    rig.host.w().link_on_connect = true;
+    rig.send(Advert::default());
+    rig.nearby.connect(ADDRESS);
+    assert_eq!(rig.state(), Some(OfferState::Failed));
+    rig.host.w().attach_ok = true;
+    rig.nearby.connect(ADDRESS);
+    assert_eq!(rig.host.w().connect_calls, 1);
+    assert_eq!(rig.state(), Some(OfferState::Connected));
+}
+
+#[test]
+fn cancelling_one_pair_only_stops_its_own_attach_wait() {
+    let rig = Rig::new(false);
+    rig.host.w().link_on_connect = true;
+    rig.send(Advert::default());
+    let nearby = rig.nearby.clone();
+    let host = rig.host.clone();
+    let canceller = thread::spawn(move || {
+        eventually("waiting for attach", || host.w().attach_calls == 1);
+        nearby.cancel_pair(ADDRESS + 1);
+        assert_eq!(nearby.offers()[0].state, OfferState::Connecting);
+        nearby.cancel_pair(ADDRESS);
+    });
+    rig.nearby.connect(ADDRESS);
+    canceller.join().unwrap();
+    assert_eq!(rig.state(), Some(OfferState::Offer));
+    assert_eq!(rig.host.w().connect_calls, 1);
 }
 
 #[test]
