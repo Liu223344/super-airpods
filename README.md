@@ -54,7 +54,7 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 `0.5.5` 的校验值为
 
 ```text
-935666d3f16730309a6c88f0096ac0fac664e0562da55dcbf507d65f7a3dfbe9
+92d7d72c6092c522ab011058b0b21400bf3e511900540bd595603e6d178bd9c7
 ```
 
 </details>
@@ -70,7 +70,7 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 ## 版本更新
 
-如果你已安装早期的 0.5.5 测试版，请手动下载本页安装包覆盖安装。同版本号不会触发更新提示。
+如果你已安装此前的 0.5.5 版本，请手动下载本页安装包覆盖安装。同版本号不会触发更新提示。
 
 从 0.5.5 开始，后台服务启动时检查一次，之后每 5 小时向 [Liu223344/super-airpods](https://github.com/Liu223344/super-airpods/releases) 查询最新正式版。也可以右键托盘图标，打开「设置 → Windows 设置 → 更新」，点击「检查更新」。
 
