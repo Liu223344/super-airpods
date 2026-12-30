@@ -23,6 +23,8 @@
 
 mod audio;
 mod backend;
+mod battery_details;
+mod battery_log;
 mod case_popup;
 mod external;
 mod heart_overlay;
@@ -128,6 +130,7 @@ struct State {
     timeline: pages::Timeline,
     spinner_time: f64,
     snap: Snapshot,
+    battery_stats: battery_details::Stats,
     page: Page,
     /// The pair the window shows; the attached one whenever that changes.
     selected: Option<u64>,
@@ -161,6 +164,7 @@ impl State {
 fn state() -> State {
     State {
         open_settings: Default::default(),
+        battery_stats: Default::default(),
         timeline: pages::Timeline::default(),
         spinner_time: 0.0,
         snap: Snapshot::default(),
@@ -214,9 +218,14 @@ fn apply(s: &mut State, mut snap: Snapshot) {
         s.takeover = pages::Takeover::Idle;
     }
     if s.takeover == pages::Takeover::Confirm && !snap.service.native() { s.takeover = pages::Takeover::Idle; }
+    if snap.service.state == Some(wair_win::service_status::State::Running)
+        && matches!(s.toast, Some((Toast::CheckingService | Toast::StartFailed | Toast::ServiceDown, _))) {
+        s.toast = None;
+    }
     if snap.attached.is_some() && matches!(s.toast, Some((Toast::ConnectFailed | Toast::ControlUnavailable | Toast::AdapterReady, _))) {
         s.toast = None;
     }
+    s.battery_stats.observe(&snap);
     s.snap = snap;
 }
 
@@ -298,6 +307,7 @@ fn status_text(conn: Conn) -> (String, Color) {
 
 /// The levels as the case card shows them (`popup::battery_row`), under the art.
 fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
+    if s.snap.attached != Some(d.address) { return None; }
     let live = s.snap.live.as_ref()?;
     let dev = popup::Device {
         address: d.address,
@@ -309,7 +319,9 @@ fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
         headphone: popup::bat_of(live.headphone),
     };
     let any = [dev.left, dev.right, dev.case, dev.headphone].iter().any(Option::is_some);
-    any.then(|| popup::battery_row(&dev, HOME_ART_W, p).py(4.0))
+    Some(col().w_full().gap(6.0).items_center()
+        .children(any.then(|| popup::battery_row(&dev, HOME_ART_W, p).py(4.0)))
+        .child(battery_details::panel(s, live, d.model.single_battery, p)))
 }
 
 /// The home card's art width (2:1, as on the case card); its batteries sit under its two halves.
@@ -500,7 +512,9 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::MicFailed(code) => coded("toast.micFailed", code),
         Toast::MicModelFailed(code) => coded("toast.micModelFailed", code),
         Toast::MicModeStopped => coded("toast.micModeStopped", Some("M3")),
-        Toast::ServiceDown => coded("toast.serviceDown", Some("B1")),
+        Toast::ServiceDown => t("adapter.noChannel"),
+        Toast::StartFailed => t("adapter.startFailed"),
+        Toast::CheckingService => t("adapter.checking"),
         Toast::RestartToFinish => t("toast.restartToFinish"),
         Toast::RetryFailed => t("adapter.retryFailed"),
         Toast::AdapterReady => t("adapter.recovered"),
@@ -625,6 +639,7 @@ fn demo_state() -> State {
             right: bat(90, false),
             case: bat(65, true),
             headphone: Battery::default(),
+            battery_cached: false,
             buds_in_case: false,
             left_in_ear: Some(true),
             right_in_ear: Some(true),
@@ -664,6 +679,21 @@ fn demo_state() -> State {
     };
     let mut s = State { page, ..state_from(snap) };
     s.timeline.demo = true;
+    if args.iter().any(|a| a == "--battery-details") {
+        s.open_settings.insert("battery-details");
+        let mut initial = s.snap.clone();
+        if let Some(live) = &mut initial.live {
+            live.left = bat(96, false);
+            live.right = bat(98, false);
+            live.case = bat(42, true);
+        }
+        s.battery_stats = Default::default();
+        s.battery_stats.observe(&initial);
+        s.battery_stats.observe(&s.snap);
+        s.battery_stats.demo_forecast();
+    }
+    s.battery_stats.demo();
+    if args.iter().any(|a| a == "--updates") { s.open_settings.insert("updates"); }
     if args.iter().any(|a| a == "--heart") { s.open_settings.insert("heart"); }
     s.snap.prefs.first_run = args.iter().any(|a| a == "--first-run");
     // The heart-rate overlay switched on: its settings, and the overlay itself once one changes.
@@ -741,6 +771,7 @@ fn demo_service(s: &mut State, which: Option<&str>) {
     svc.update.checked = true;
     let available = |svc: &mut backend::ServiceView, status| {
         svc.update.available = "1.4.0".into();
+        svc.update.progress = Some(if status == UpdateStatus::Downloading { 64 } else { 100 });
         svc.update.status = status;
     };
     match which {
@@ -758,6 +789,13 @@ fn demo_service(s: &mut State, which: Option<&str>) {
                 pair.open_error = (which == Some("control")).then_some(if std::env::args().any(|a| a == "--busy-control") { 170 } else { 1167 });
             }
             if which == Some("takeover") { s.takeover = pages::Takeover::Confirm; }
+        }
+        Some(k @ ("service-stopped" | "service-pipe" | "service-missing")) => {
+            svc.state = Some(Service::NotRunning);
+            svc.detail = match k { "service-stopped" => "stopped:1067", "service-missing" => "missing", _ => "pipe:2" }.into();
+            s.snap.attached = None;
+            s.snap.live = None;
+            for pair in &mut s.snap.pairs { pair.conn = Conn::AttachFailed; }
         }
         Some("restart") => svc.restart_pending = true,
         Some("confirm") => {

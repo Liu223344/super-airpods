@@ -1,5 +1,5 @@
 //! The service's state over its status pipe (`WPods.Service`), as the C# `ServiceStatus` tracks it:
-//! one connection, reopened with a capped backoff (1 s doubling up to 64 s) whenever it closes.
+//! one connection, reopened with a capped backoff (1 s doubling up to 8 s) whenever it closes.
 //!
 //! The service sends its state and its update state after every connect and on every change. The
 //! app replays HD voice choices on each connect and only sends explicit update commands.
@@ -22,8 +22,8 @@ use windows::core::{PCWSTR, w};
 
 use crate::pipe::Pipe;
 
-/// The longest backoff is 1 s << 6 = 64 s.
-const MAX_BACKOFF_SHIFT: u32 = 6;
+/// Keep discovery responsive after an install or a late service start.
+const MAX_BACKOFF_SHIFT: u32 = 3;
 /// A command waits at most this long for the pipe to take it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -69,6 +69,7 @@ pub enum Change {
 pub fn unknown_update() -> UpdateInfo {
     UpdateInfo {
         status: UpdateStatus::Idle,
+        progress: None,
         auto: false,
         checked: false,
         installed: String::new(),
@@ -90,6 +91,7 @@ struct Shared {
     hd_voice: BTreeMap<u64, bool>,
     failures: u32,
     retry_sent: bool,
+    reconnect: bool,
     stopped: bool,
 }
 
@@ -124,6 +126,7 @@ impl ServiceStatus {
                 hd_voice: BTreeMap::new(),
                 failures: 0,
                 retry_sent: false,
+                reconnect: false,
                 stopped: false,
             }),
             wake: Condvar::new(),
@@ -146,6 +149,15 @@ impl ServiceStatus {
     /// The last update state.
     pub fn update(&self) -> UpdateInfo { lock(&self.inner.shared).update.clone() }
 
+    /// Wake a pending retry without touching Bluetooth or trusting another pipe server.
+    pub fn reconnect(&self) {
+        let mut s = lock(&self.inner.shared);
+        if s.state != Some(State::NotRunning) || s.stopped { return; }
+        s.failures = 0;
+        s.reconnect = true;
+        self.inner.wake.notify_all();
+    }
+
     /// Asks the service to take over the adapter again.
     pub fn retry(&self) -> bool {
         let mut s = lock(&self.inner.shared);
@@ -156,7 +168,9 @@ impl ServiceStatus {
 
     pub fn check_update(&self) { self.send(&ToService::CheckUpdate, "check for updates") }
 
-    pub fn update_now(&self) { self.send(&ToService::UpdateNow, "update now") }
+    pub fn update_now(&self) { self.send(&ToService::DownloadUpdate, "download update") }
+    pub fn cancel_download(&self) { self.send(&ToService::CancelDownload, "cancel download") }
+    pub fn install_update(&self) { self.send(&ToService::InstallUpdate, "install update") }
 
     /// Tells the service to run Hands-Free itself for the pair (HD voice on) or not; it keeps the
     /// choice until it restarts, and the client repeats it after every connect.
@@ -182,6 +196,7 @@ impl ServiceStatus {
     fn run(&self, connect: &dyn Fn() -> io::Result<Pipe>, on_change: &dyn Fn(Change)) {
         loop {
             let opened = connect();
+            let detail = opened.as_ref().err().map(|e| diagnose(e.raw_os_error()));
             let mut s = lock(&self.inner.shared);
             if s.stopped {
                 return;
@@ -190,7 +205,7 @@ impl ServiceStatus {
                 Ok(pipe) => Arc::new(pipe),
                 Err(e) => {
                     log::warn!("service: pipe open failed: {e}");
-                    let change = set_state(&mut s, State::NotRunning, String::new());
+                    let change = set_state(&mut s, State::NotRunning, detail.unwrap_or_default());
                     let delay = schedule(&mut s);
                     drop(s);
                     if let Some(c) = change {
@@ -203,6 +218,7 @@ impl ServiceStatus {
                 }
             };
             log::info!("service: pipe opened");
+            s.reconnect = false;
             s.pipe = Some(pipe.clone());
             // Legacy services interpret AppStarted as permission to install.
             for (&address, &on) in &s.hd_voice {
@@ -216,7 +232,8 @@ impl ServiceStatus {
             }
             log::warn!("service: {reason}; reconnecting");
             s.pipe = None;
-            let change = set_state(&mut s, State::NotRunning, String::new());
+            let detail = if reason == "no initial service state" { "timeout".into() } else { String::new() };
+            let change = set_state(&mut s, State::NotRunning, detail);
             let delay = schedule(&mut s);
             drop(s);
             if let Some(c) = change { on_change(c); }
@@ -228,16 +245,22 @@ impl ServiceStatus {
 
     /// Reads until the pipe fails; returns why.
     fn read_loop(&self, pipe: &Pipe, on_change: &dyn Fn(Change)) -> String {
+        // A connected but silent pipe must not block the first state forever.
+        // Once the initial state arrives the service can legitimately stay quiet.
+        let mut deadline = Some(std::time::Instant::now() + Duration::from_secs(8));
         loop {
-            let message = match pipe.read(None) {
+            let timeout = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+            if timeout == Some(Duration::ZERO) { return "no initial service state".into(); }
+            let message = match pipe.read(timeout) {
                 Ok(Some(m)) => m,
-                Ok(None) => continue,
+                Ok(None) => return "no initial service state".into(),
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return "pipe closed by the service".into(),
                 Err(e) => return format!("read failed: {e}"),
             };
             let change = match FromService::decode(&message) {
                 Ok(FromService::State { state, detail }) => {
                     let mut s = lock(&self.inner.shared);
+                    deadline = None;
                     s.failures = 0;
                     set_state(&mut s, state.into(), detail)
                 }
@@ -264,9 +287,63 @@ impl ServiceStatus {
     /// Waits `delay` unless the client stops first; false when it stopped.
     fn wait(&self, delay: Duration) -> bool {
         let s = lock(&self.inner.shared);
-        let (s, _) = self.inner.wake.wait_timeout_while(s, delay, |s| !s.stopped).unwrap_or_else(|e| e.into_inner());
+        let (mut s, _) = self.inner.wake.wait_timeout_while(s, delay, |s| !s.stopped && !s.reconnect).unwrap_or_else(|e| e.into_inner());
+        s.reconnect = false;
         !s.stopped
     }
+}
+
+fn classify(status: Result<(u32, u32), i32>, pipe_error: Option<i32>) -> String {
+    use windows_sys::Win32::System::Services::*;
+    match status {
+        Err(1060) => "missing".into(),
+        Err(5) => "denied".into(),
+        Err(code) => format!("scm:{code}"),
+        Ok((SERVICE_STOPPED, code)) => format!("stopped:{code}"),
+        Ok((SERVICE_START_PENDING | SERVICE_STOP_PENDING, _)) => "pending".into(),
+        Ok((SERVICE_RUNNING, _)) if pipe_error == Some(5) => "denied".into(),
+        Ok((SERVICE_RUNNING, _)) => format!("pipe:{}", pipe_error.unwrap_or_default()),
+        Ok((other, _)) => format!("state:{other}"),
+    }
+}
+
+fn diagnose(error: Option<i32>) -> String {
+    let status = crate::pipe::service_status(wair_ipc::SERVICE_NAME)
+        .map(|s| (s.dwCurrentState, s.dwWin32ExitCode)).map_err(|e| e.raw_os_error().unwrap_or_default());
+    if matches!(status, Ok((windows_sys::Win32::System::Services::SERVICE_STOPPED, _))) && disabled() {
+        return "disabled".into();
+    }
+    classify(status, error)
+}
+
+fn disabled() -> bool {
+    let mut value = 0u32;
+    let mut size = 4u32;
+    // SAFETY: the DWORD buffer and its declared size agree.
+    let err = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SYSTEM\CurrentControlSet\Services\WPodsService"), w!("Start"),
+            RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&mut size))
+    };
+    err == ERROR_SUCCESS && value == 4
+}
+
+/// Called only on explicit user action. Do not reinstall, change startup policy,
+/// restart a running service, or take over an adapter before the required reboot.
+pub fn request_start() -> io::Result<()> {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    if waits_for_restart() || flag(w!("Uninstalling")) || !diagnose(None).starts_with("stopped:") {
+        return Err(io::Error::other("service is no longer eligible for start"));
+    }
+    let mut buf = [0u16; 32768];
+    // SAFETY: writable buffer with its length in UTF-16 code units.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() { return Err(io::Error::last_os_error()); }
+    let exe = windows::core::HSTRING::from(format!(r"{}\sc.exe", String::from_utf16_lossy(&buf[..len])));
+    // SAFETY: only the Windows binary and constant arguments are used. UAC prompts the user.
+    let result = unsafe { ShellExecuteW(None, w!("runas"), &exe, w!("start WPodsService"), None, SW_HIDE) };
+    if result.0 as isize <= 32 { return Err(io::Error::last_os_error()); }
+    Ok(())
 }
 
 fn hd_voice_what(address: u64, on: bool) -> String {

@@ -156,6 +156,7 @@ pub struct Live {
     pub right: Battery,
     pub case: Battery,
     pub headphone: Battery,
+    pub battery_cached: bool,
     /// Both buds sit in the case, so the tray shows the case's battery.
     pub buds_in_case: bool,
     /// Each bud is in an ear; `None` while unknown (and for over-ear models).
@@ -258,12 +259,12 @@ impl ServiceView {
 
     /// The home page's update note: a version is available and was not hidden.
     pub fn update_note(&self) -> bool {
-        !self.update.available.is_empty() && self.dismissed.as_deref() != Some(self.update.available.as_str())
+        !self.update.available.is_empty() && (matches!(self.update.status, UpdateStatus::Downloading | UpdateStatus::Cancelling | UpdateStatus::Ready) || self.dismissed.as_deref() != Some(self.update.available.as_str()))
     }
 
     /// The updater works: its buttons wait.
     pub fn update_busy(&self) -> bool {
-        matches!(self.update.status, UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Installing)
+        matches!(self.update.status, UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Cancelling | UpdateStatus::Installing)
     }
 
     /// The update's status line (`updateText`); empty before a check finished.
@@ -275,7 +276,9 @@ impl ServiceView {
         if !u.available.is_empty() {
             let key = match u.status {
                 UpdateStatus::Downloading => "update.downloading",
+                UpdateStatus::Cancelling => "update.cancelling",
                 UpdateStatus::Installing => "update.installing",
+                UpdateStatus::Ready => "update.downloaded",
                 _ => "update.available",
             };
             return crate::i18n::tf(key, &[("version", &u.available)]);
@@ -310,6 +313,8 @@ pub enum Toast {
     RestartToFinish,
     AdapterReady,
     RetryFailed,
+    StartFailed,
+    CheckingService,
     ControlUnavailable,
     HandsFreeBusy,
     /// An update failed: "D1" check, "D2" download, "D3" install.
@@ -415,6 +420,7 @@ pub fn start() -> io::Result<String> {
         store.settings.heart_overlay = Some(cfg);
     }
     crate::history::start();
+    crate::battery_log::start();
     for w in &store.warnings {
         log::warn!("settings: {w}");
     }
@@ -493,6 +499,7 @@ impl Core {
         match e {
             AppEvent::OutputChanged => self.output_changed(),
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
+                if let Event::Packet(frame) = &e { crate::battery_log::packet(a, frame); }
                 if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame) {
                     crate::heart_overlay::sample(a, bpm);
                 }
@@ -539,6 +546,10 @@ impl Core {
                 self.mark();
             }
             AppEvent::Nearby(NearbyEvent::CaseUpdated(c)) => {
+                if self.limited() {
+                    let b = c.batteries;
+                    crate::battery_log::record(c.address, [b.left, b.right, b.case, b.headphone]);
+                }
                 lock(&self.exact).insert(c.address, (c.batteries, Instant::now()));
                 self.case_updated(c);
             }
@@ -770,6 +781,7 @@ impl Core {
                     right: b.right_battery(),
                     case: b.case_battery(),
                     headphone: b.headphone_battery(),
+                    battery_cached: st.is_carry_over() && !st.battery_reported(),
                     buds_in_case: {
                         let ear = st.ear_source();
                         ear.primary_ear == Some(EarStatus::InCase) && ear.secondary_ear == Some(EarStatus::InCase)
@@ -1353,7 +1365,8 @@ impl Core {
                 }
                 return;
             }
-            Change::State { state, detail: _ } => {
+            Change::State { state, detail } => {
+                crate::logging::diagnostic(&format!("service state={state:?} detail={detail:?}"));
                 let generation = {
                     let mut seen = lock(&self.seen);
                     seen.generation += 1;
@@ -1434,6 +1447,22 @@ impl Core {
     }
 
     /// Called only after explicit confirmation. Recheck on the worker, not the UI thread.
+    pub fn recover_service(self: &Arc<Self>, start: bool) {
+        let core = self.clone();
+        self.to_service("check-service", move |service| {
+            let (state, detail) = service.state();
+            if state != Some(ServiceState::NotRunning) || service_status::waits_for_restart() { return; }
+            if start && detail.starts_with("stopped:") && let Err(e) = service_status::request_start() {
+                crate::logging::diagnostic(&format!("service start request failed: {e}"));
+                core.toast(Toast::StartFailed, 0);
+                service.reconnect();
+                return;
+            }
+            core.toast(Toast::CheckingService, 0);
+            service.reconnect();
+        });
+    }
+
     pub fn retry_bluetooth(self: &Arc<Self>) {
         self.spawn("retry-adapter", |core, rt| {
             let up = rt.manager.any_link_up();
@@ -1448,7 +1477,9 @@ impl Core {
 
     pub fn check_update(&self) { self.to_service("check-update", ServiceStatus::check_update); }
 
-    pub fn update_now(&self) { self.to_service("update-now", ServiceStatus::update_now); }
+    pub fn update_now(&self) { self.to_service("download-update", ServiceStatus::update_now); }
+    pub fn cancel_download(&self) { self.to_service("cancel-download", ServiceStatus::cancel_download); }
+    pub fn install_update(&self) { self.to_service("install-update", ServiceStatus::install_update); }
 
     /// Hides the update note until a newer version comes.
     pub fn dismiss_update(&self) {
