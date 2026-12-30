@@ -150,6 +150,9 @@ impl Core {
                 Playback::Unknown
             });
             if same() {
+                if !repair && result == Playback::Available {
+                    crate::sounds::play_test_sound();
+                }
                 lock(&core.playback).finish(generation, address, result);
             } else {
                 let mut state = lock(&core.playback);
