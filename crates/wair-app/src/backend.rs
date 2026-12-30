@@ -35,7 +35,7 @@ use crate::audio::{Media, MicLoading};
 use crate::case_popup::CasePopup;
 
 mod audio_sources;
-pub use audio_sources::{AudioSourceItem, AudioSourceStatus, AudioSourcesView, BluetoothLoad, LOAD_CAPACITY, LoadBand, LoadKind};
+pub use audio_sources::{AirPlayState, AudioSourceItem, AudioSourceStatus, AudioSourcesView, BluetoothLoad, LOAD_CAPACITY, LoadBand, LoadKind};
 mod playback;
 pub use playback::Playback;
 
@@ -854,7 +854,8 @@ impl Core {
             }
         }
         let playback = lock(&self.playback).for_pair(attached);
-        let audio_sources = lock(&self.audio_sources).clone();
+        let mut audio_sources = lock(&self.audio_sources).clone();
+        audio_sources.airplay = audio_sources::airplay_state();
         Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
     }
 
@@ -1504,6 +1505,7 @@ impl Core {
             rt.stop();
         }
         crate::history::flush();
+        self.stop_airplay();
         wair_win::audio_sink::disconnect_all();
         // After the manager, so its last detach reached them: ducking restores the volume, the
         // keep-alive and the mixer stop.
