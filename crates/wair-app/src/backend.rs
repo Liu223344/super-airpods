@@ -34,6 +34,8 @@ use wair_win::service_status::{self, Change, ServiceStatus, State as ServiceStat
 use crate::audio::{Media, MicLoading};
 use crate::case_popup::CasePopup;
 
+mod audio_sources;
+pub use audio_sources::{AudioSourceItem, AudioSourceStatus, AudioSourcesView};
 mod playback;
 pub use playback::Playback;
 
@@ -209,6 +211,7 @@ pub struct Snapshot {
     pub case: Option<(CaseAdvertisement, u64)>,
     pub prefs: Prefs,
     pub mixer: MixerView,
+    pub audio_sources: AudioSourcesView,
     pub mic: MicView,
     pub service: ServiceView,
 }
@@ -336,6 +339,7 @@ pub struct Core {
     /// Explicit Connect requests, consumed on attach or cleared on cancel/failure.
     manual: Mutex<HashMap<u64, Instant>>,
     playback: Mutex<playback::Check>,
+    audio_sources: Mutex<AudioSourcesView>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -430,6 +434,7 @@ pub fn start() -> io::Result<String> {
         case: Mutex::default(),
         manual: Mutex::default(),
         playback: Mutex::default(),
+        audio_sources: Mutex::default(),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -447,6 +452,7 @@ pub fn start() -> io::Result<String> {
     let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
     *lock(&core.runtime) = Some(Arc::new(runtime));
     core.output_changed();
+    core.init_audio_sources();
     if let Some(m) = core.media() {
         m.resync();
     }
@@ -848,7 +854,8 @@ impl Core {
             }
         }
         let playback = lock(&self.playback).for_pair(attached);
-        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, mic, service }
+        let audio_sources = lock(&self.audio_sources).clone();
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -1497,6 +1504,7 @@ impl Core {
             rt.stop();
         }
         crate::history::flush();
+        wair_win::audio_sink::disconnect_all();
         // After the manager, so its last detach reached them: ducking restores the volume, the
         // keep-alive and the mixer stop.
         let media = lock(&self.media).take();
