@@ -6,7 +6,7 @@ use rune::{Align, Color, El, TextStyle, col, el, row, text};
 use wair_audio::pipeline::MicStatus;
 
 use crate::backend::{
-    AudioSourceItem, AudioSourceStatus, BluetoothLoad, Conn, LOAD_CAPACITY, LoadBand, LoadKind, Snapshot,
+    AirPlayState, AudioSourceItem, AudioSourceStatus, BluetoothLoad, Conn, LOAD_CAPACITY, LoadBand, LoadKind, Snapshot,
 };
 use crate::i18n::{t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
@@ -28,6 +28,7 @@ pub fn audio_sources(snap: &Snapshot, p: &Pal) -> Vec<El> {
             .color(ui::ink().alpha(0.6))
             .wrap()
             .px(6.0),
+        wifi_card(view.airplay, p),
         load_card(&load, p),
     ];
 
@@ -92,6 +93,53 @@ fn band_color(band: LoadBand) -> Color {
         LoadBand::High => ui::amber(),
         LoadBand::Overloaded => ui::red(),
     }
+}
+
+fn wifi_card(airplay: AirPlayState, p: &Pal) -> El {
+    let (status_key, accent) = match airplay {
+        AirPlayState::Running => ("sources.airplayRunning", ui::green()),
+        AirPlayState::Stopped => ("sources.airplayStopped", p.label2),
+        AirPlayState::Downloading => ("sources.airplayDownloading", blue()),
+        AirPlayState::DownloadFailed => ("sources.airplayFailed", ui::red()),
+        AirPlayState::Missing => ("sources.airplayMissing", ui::amber()),
+    };
+    let mut header = col().grow(1.0).min_w(0.0).gap(4.0)
+        .child(
+            row().gap(8.0).center_y()
+                .child(label(&t("sources.wifiTitle"), 15.0, 650.0, ui::ink().alpha(0.92)))
+                .child(
+                    row().h(20.0).px(8.0).center().radius(10.0).fill(ui::green().alpha(0.16))
+                        .child(label(&t("sources.wifiBadge"), 11.0, 650.0, ui::green())),
+                ),
+        )
+        .child(text(t(status_key)).font(TextStyle::new(12.5, 500.0)).color(accent).wrap());
+    if airplay == AirPlayState::Running {
+        header = header.child(
+            text(t("sources.airplayHint")).font(TextStyle::new(12.0, 500.0)).color(ui::ink().alpha(0.62)).wrap(),
+        );
+    }
+    let btn = match airplay {
+        AirPlayState::Running => pill_button("airplay-toggle", &t("sources.airplayStop"), true, |_: &mut State| {
+            command(|c| c.stop_airplay());
+        }),
+        AirPlayState::Stopped => pill_button("airplay-toggle", &t("sources.airplayStart"), true, |_: &mut State| {
+            command(|c| c.start_airplay());
+        }),
+        AirPlayState::Downloading => pill_button("airplay-toggle", &t("sources.airplayPreparing"), false, |_: &mut State| {}),
+        AirPlayState::DownloadFailed => pill_button("airplay-toggle", &t("sources.airplayRetry"), true, |_: &mut State| {
+            command(|c| c.download_airplay());
+        }),
+        AirPlayState::Missing => pill_button("airplay-toggle", &t("sources.airplayDownload"), true, |_: &mut State| {
+            command(|c| c.download_airplay());
+        }),
+    };
+    surface(
+        col().key("sources-wifi-card").w_full().padding(14.0).gap(10.0)
+            .child(row().w_full().gap(12.0).center_y().child(header).child(btn))
+            .child(text(t("sources.androidWifiHint")).font(TextStyle::new(12.0, 500.0)).color(ui::ink().alpha(0.55)).wrap()),
+        14.0,
+        p,
+    )
 }
 
 fn load_card(load: &BluetoothLoad, p: &Pal) -> El {
