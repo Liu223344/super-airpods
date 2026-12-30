@@ -1,29 +1,29 @@
 <!-- release: v0.5.4 -->
 
 [简体中文 · Super AirPods](README.md) · English (upstream guide)
-<p align="center"><img src="docs/logo.png" width="128" alt="wair-pods logo"></p>
+<p align="center"><img src="docs/logo.png" width="128" alt="super-airpods logo"></p>
 
-<h1 align="center">wair-pods</h1>
+<h1 align="center">super-airpods</h1>
 
 <p align="center">A free, open-source app that brings your AirPods' features to Windows 10 and 11.</p>
 
 <div align="center">
 
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Latest release](https://img.shields.io/github/v/release/Yurcek/wair-pods)](https://github.com/Yurcek/wair-pods/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Yurcek/super-airpods)](https://github.com/Liu223344/super-airpods/releases/latest)
 ![Windows 10/11 x64](https://img.shields.io/badge/Windows%2010%2F11-x64-0078D4)
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/yurcek)
 
 </div>
 
 > [!TIP]
-> **No Test Mode. No Secure Boot changes.** Most AirPods apps for Windows ask you to switch Windows into Test Mode to get all their features, which lowers your PC's security. wair-pods doesn't: you install it like any other app, and Secure Boot stays on. To our knowledge, wair-pods is the only AirPods app for Windows that gives you every feature this way.
+> **No Test Mode. No Secure Boot changes.** Most AirPods apps for Windows ask you to switch Windows into Test Mode to get all their features, which lowers your PC's security. super-airpods doesn't: you install it like any other app, and Secure Boot stays on. To our knowledge, super-airpods is the only AirPods app for Windows that gives you every feature this way.
 
 > [!NOTE]
-> wair-pods is an independent project. It is not made, affiliated with, sponsored, endorsed or supported by Apple Inc. Apple product and feature names are used only to describe compatibility.
+> super-airpods is an independent project. It is not made, affiliated with, sponsored, endorsed or supported by Apple Inc. Apple product and feature names are used only to describe compatibility.
 
 <p align="center">
-  <a href="https://github.com/Yurcek/wair-pods/releases/latest"><b>Download</b></a> |
+  <a href="https://github.com/Liu223344/super-airpods/releases/latest"><b>Download</b></a> |
   <a href="#features"><b>Features</b></a> |
   <a href="#before-you-install"><b>Before you install</b></a> |
   <a href="#install"><b>Install</b></a> |
@@ -34,7 +34,7 @@
 
 ## Contents
 
-- [Why wair-pods](#why-wair-pods)
+- [Why super-airpods](#why-super-airpods)
 - [Features](#features)
   - [Connection and battery](#connection-and-battery)
   - [Ear detection](#ear-detection)
@@ -50,8 +50,8 @@
   - [First run](#first-run)
 - [Supported AirPods](#supported-airpods)
 - [Credits and support](#credits-and-support)
-- [How wair-pods compares](#how-wair-pods-compares)
-  - [wair-pods and wpods](#wair-pods-and-wpods)
+- [How super-airpods compares](#how-super-airpods-compares)
+  - [super-airpods and wpods](#super-airpods-and-wpods)
 - [Before you install](#before-you-install)
   - [Requirements](#requirements)
   - [Tested adapters](#tested-adapters)
@@ -67,29 +67,29 @@
 
 ## Preview
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-top-dark.png"><img src="docs/screenshots/home-top-light.png" width="360" alt="wair-pods home screen"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-top-dark.png"><img src="docs/screenshots/home-top-light.png" width="360" alt="super-airpods home screen"></picture></p>
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popup-desktop-dark.png"><img src="docs/screenshots/popup-desktop-light.png" width="720" alt="wair-pods nearby popup in the corner of a Windows 11 desktop"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popup-desktop-dark.png"><img src="docs/screenshots/popup-desktop-light.png" width="720" alt="super-airpods nearby popup in the corner of a Windows 11 desktop"></picture></p>
 <p align="center"><i>The nearby popup on a Windows 11 desktop.</i></p>
 
 <details>
 <summary>See the full home screen</summary>
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png"><img src="docs/screenshots/home-light.png" width="360" alt="wair-pods full home screen"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png"><img src="docs/screenshots/home-light.png" width="360" alt="super-airpods full home screen"></picture></p>
 </details>
 
-## Why wair-pods
+## Why super-airpods
 
 - **Free and open source.** GPL-3.0, no drivers of its own. No trial, no subscription.
 - **Stereo sound while the mic is on.** Your AirPods mic shows up in Windows as `Headset (A2DP, <AirPods name>)`, for example "Headset (A2DP, AirPods Pro)". Music and game audio stay stereo instead of dropping to the low-quality hands-free mode. Works on AirPods 4, AirPods 4 (ANC), AirPods 5, AirPods Pro 2 and Pro 3, and AirPods Max 2; older models send their mic only in hands-free mode (see [Supported AirPods](#supported-airpods)).
-- **HD voice for older AirPods (experimental).** AirPods without the stereo mic get their mic through wair-pods, in the best voice codec the AirPods and your Bluetooth adapter manage, with mic modes and voice enhancement. Sound turns mono while an app uses the mic. Turn it on per pair in Windows settings.
+- **HD voice for older AirPods (experimental).** AirPods without the stereo mic get their mic through super-airpods, in the best voice codec the AirPods and your Bluetooth adapter manage, with mic modes and voice enhancement. Sound turns mono while an app uses the mic. Turn it on per pair in Windows settings.
 - **Mic modes you can tune.** Standard, Voice Isolation and Wide Spectrum, each with a choice of noise-suppression models that run locally on your PC. Over a dozen models, plus Raw (no processing). Every model shows how heavy it is.
 - **Voice enhancement.** Make your voice clearer and more even for calls.
 - **Full AirPods controls.** Noise control with Adaptive, conversation awareness with an adjustable "Lower media to" level, Personalized Volume, Hearing Aid and Media Assist, heart rate on AirPods Pro 3, press speed, press-and-hold settings, tone volume and more.
-- **Nearby popup, like on iPhone.** When your AirPods are near and connected to another device, wair-pods shows them with their battery. One click to connect. Works with several pairs.
+- **Nearby popup, like on iPhone.** When your AirPods are near and connected to another device, super-airpods shows them with their battery. One click to connect. Works with several pairs.
 - **Hotkeys that work anywhere.** Switch noise control and mic modes, connect or disconnect, or turn the mixer, low latency, Hearing Aid and more on and off, without leaving your game or call.
 - **Mixer.** Hear your own mic or any other audio device in your AirPods, each at its own volume, on top of everything else.
 - **Low latency for sound and mic** for games and calls. Each keeps its side awake: game sounds don't arrive late, and your voice comes through the moment you start talking.
-- **Small, native and quick.** Written in Rust, with no .NET or WebView2 to install. One installer sets up wair-pods, its background service and usbip-win2. Works with Secure Boot on.
+- **Small, native and quick.** Written in Rust, with no .NET or WebView2 to install. One installer sets up super-airpods, its background service and usbip-win2. Works with Secure Boot on.
 - **Clean, familiar design.** Grouped settings and controls in the style of the AirPods settings on iPhone, in Light, Dark or Auto theme. 45 languages.
 
 ## Features
@@ -116,7 +116,7 @@ Features show only when your AirPods model supports them. See [Supported AirPods
 
 ### Controls
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/controls-dark.png"><img src="docs/screenshots/controls-light.png" width="360" alt="wair-pods controls page"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/controls-dark.png"><img src="docs/screenshots/controls-light.png" width="360" alt="super-airpods controls page"></picture></p>
 
 - Double-press speed: Default, Slower or Slowest.
 - Press-and-hold duration: Default, Shorter or Shortest.
@@ -135,7 +135,7 @@ Features show only when your AirPods model supports them. See [Supported AirPods
 
 <p align="center"><img src="docs/screenshots/heart-rate.png" width="480" alt="The heart rate overlay showing 72 BPM"></p>
 
-On AirPods Pro 3, your pulse can stay on screen, above games and other apps. Clicks go through it. Turn it on in wair-pods' Windows settings page > Heart rate overlay.
+On AirPods Pro 3, your pulse can stay on screen, above games and other apps. Clicks go through it. Turn it on in super-airpods' Windows settings page > Heart rate overlay.
 
 - **Style and color:** heart and BPM or BPM only, in a fixed color or one that follows your pulse.
 - **Size:** from 50% to 300%.
@@ -143,14 +143,14 @@ On AirPods Pro 3, your pulse can stay on screen, above games and other apps. Cli
 
 ### Microphone
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mic-modes-dark.png"><img src="docs/screenshots/mic-modes-light.png" width="360" alt="wair-pods mic modes settings"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mic-modes-dark.png"><img src="docs/screenshots/mic-modes-light.png" width="360" alt="super-airpods mic modes settings"></picture></p>
 
 - Microphone side: Automatic, Always Left or Always Right.
-- **Mic modes:** Standard, Voice Isolation and Wide Spectrum. Pick one on the Home screen. Turn modes on or off and choose the model for each mode in wair-pods' Windows settings page > Mic modes. Each model shows how heavy it is on your PC and how much delay it adds.
+- **Mic modes:** Standard, Voice Isolation and Wide Spectrum. Pick one on the Home screen. Turn modes on or off and choose the model for each mode in super-airpods' Windows settings page > Mic modes. Each model shows how heavy it is on your PC and how much delay it adds.
 - **Voice enhancement:** Off, Apple-inspired, Clear voice auto level or Clear voice full-range level. Applies to every pair.
 
 > [!NOTE]
-> Mic modes are wair-pods' own processing, not Apple's. wair-pods runs open noise-suppression models on your PC and uses Apple's mode names for them.
+> Mic modes are super-airpods' own processing, not Apple's. super-airpods runs open noise-suppression models on your PC and uses Apple's mode names for them.
 
 <details>
 <summary>All mic mode models</summary>
@@ -163,14 +163,14 @@ On AirPods Pro 3, your pulse can stay on screen, above games and other apps. Cli
 
 ### Windows settings
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-settings-dark.png"><img src="docs/screenshots/windows-settings-light.png" width="360" alt="wair-pods Windows settings page"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/windows-settings-dark.png"><img src="docs/screenshots/windows-settings-light.png" width="360" alt="super-airpods Windows settings page"></picture></p>
 
 For each pair (while connected):
 
-- **Disable Hands-Free mode** keeps audio stereo. The mic comes through wair-pods instead. If you leave Hands-Free mode on, an app that uses the Hands-Free mic takes over the AirPods mic, and `Headset (A2DP, <AirPods name>)` goes quiet until that app stops using it. On AirPods without the stereo mic, Hands-Free mode stays on by default, as it is their only mic.
+- **Disable Hands-Free mode** keeps audio stereo. The mic comes through super-airpods instead. If you leave Hands-Free mode on, an app that uses the Hands-Free mic takes over the AirPods mic, and `Headset (A2DP, <AirPods name>)` goes quiet until that app stops using it. On AirPods without the stereo mic, Hands-Free mode stays on by default, as it is their only mic.
 - **Low audio latency** keeps your AirPods' sound awake, so sounds play right away. It may use more battery.
-- **Low mic latency** keeps the AirPods mic awake, so your mic is live the moment an app opens it. It shows when the mic comes through wair-pods. With HD voice, it keeps the voice link up, so sound stays mono the whole time. It may use more battery.
-- **HD voice (experimental)**, for AirPods without the stereo mic: wair-pods takes over Hands-Free for the pair and brings its mic to `Headset (HD, <AirPods name>)` in the best voice codec the AirPods and your Bluetooth adapter manage (at least Windows' own Hands-Free quality), with mic modes and voice enhancement. Sound turns mono while an app uses the mic. Off by default.
+- **Low mic latency** keeps the AirPods mic awake, so your mic is live the moment an app opens it. It shows when the mic comes through super-airpods. With HD voice, it keeps the voice link up, so sound stays mono the whole time. It may use more battery.
+- **HD voice (experimental)**, for AirPods without the stereo mic: super-airpods takes over Hands-Free for the pair and brings its mic to `Headset (HD, <AirPods name>)` in the best voice codec the AirPods and your Bluetooth adapter manage (at least Windows' own Hands-Free quality), with mic modes and voice enhancement. Sound turns mono while an app uses the mic. Off by default.
 
 For the app:
 
@@ -184,7 +184,7 @@ For the app:
 
 ### Mixer
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mixer-dark.png"><img src="docs/screenshots/mixer-light.png" width="360" alt="wair-pods mixer page"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mixer-dark.png"><img src="docs/screenshots/mixer-light.png" width="360" alt="super-airpods mixer page"></picture></p>
 
 - Hear your AirPods mic, another microphone or any other output in your AirPods, on top of Windows audio. Handy for checking how you sound, or for listening to a second device.
 - Tick a device to add it and set its own volume.
@@ -194,20 +194,20 @@ For the app:
 
 <details>
 <summary>See the full hotkeys screen</summary>
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hotkeys-dark.png"><img src="docs/screenshots/hotkeys-light.png" width="360" alt="wair-pods hotkeys page"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hotkeys-dark.png"><img src="docs/screenshots/hotkeys-light.png" width="360" alt="super-airpods hotkeys page"></picture></p>
 </details>
 
-- Set your own keys in wair-pods' Windows settings page > Hotkeys. They work in any app, even when wair-pods is in the tray.
+- Set your own keys in super-airpods' Windows settings page > Hotkeys. They work in any app, even when super-airpods is in the tray.
 - **Noise control:** next mode (the same modes as press and hold) or a key per mode. Press a mode's key again to go back to the mode you had before.
 - **Mic mode:** next mode (the modes you turned on) or a key per mode.
 - **Turn on / Turn off:** Mixer, Low audio latency, Low mic latency, Hands-Free mode, Conversation awareness, Hearing Aid and Media Assist. Give both the same key to switch with one press.
 - **Connect / Disconnect:** connects your last used AirPods or disconnects the connected ones. Give both the same key to switch with one press.
-- **Show or hide wair-pods.**
+- **Show or hide super-airpods.**
 - Ready to use: **Win+Alt+N** switches noise control, **Win+Alt+V** switches mic modes and **Win+Alt+L** turns low mic latency on and off. Change or remove them any time.
-- Click a key to change it, press Esc to cancel, and Backspace or the trash button to remove it. wair-pods warns you when two actions clash on one key, or when another app already uses it.
+- Click a key to change it, press Esc to cancel, and Backspace or the trash button to remove it. super-airpods warns you when two actions clash on one key, or when another app already uses it.
 - A small notification shows each change. Mic modes and on/off switches also play a short sound. If you don't like it - turn the sounds off on the Hotkeys page.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notification-dark.png"><img src="docs/screenshots/notification-light.png" width="300" alt="wair-pods hotkey notification"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notification-dark.png"><img src="docs/screenshots/notification-light.png" width="300" alt="super-airpods hotkey notification"></picture></p>
 
 ### Tray and nearby popup
 
@@ -219,9 +219,9 @@ For the app:
 
 ### First run
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/first-run-dark.png?v=0.5.0"><img src="docs/screenshots/first-run-light.png?v=0.5.0" width="360" alt="wair-pods welcome screen"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/first-run-dark.png?v=0.5.0"><img src="docs/screenshots/first-run-light.png?v=0.5.0" width="360" alt="super-airpods welcome screen"></picture></p>
 
-On first launch, wair-pods shows a short welcome with the terms and a note that it isn't made by Apple. You can find the legal page in the app at any time.
+On first launch, super-airpods shows a short welcome with the terms and a note that it isn't made by Apple. You can find the legal page in the app at any time.
 
 ## Supported AirPods
 
@@ -232,11 +232,11 @@ Supports AirPods (1st, 2nd and 3rd gen), AirPods 4 and 4 (ANC), AirPods 5, AirPo
 - Hearing Aid and Media Assist work on AirPods Pro 2 and AirPods Pro 3.
 - AirPods (1st gen) and AirPods (2nd gen) also support the microphone side setting.
 - AirPods Max use head detection.
-- The stereo mic (`Headset (A2DP, <AirPods name>)`), mic modes and voice enhancement work on AirPods 4, AirPods 4 (ANC), AirPods 5, AirPods Pro 2, Pro 3 and AirPods Max 2. AirPods (1st, 2nd and 3rd gen), AirPods Pro (1st gen) and AirPods Max (1st gen) can't send their mic in stereo: it works through Windows' Hands-Free mode, or through wair-pods with HD voice (experimental), and sound turns mono while an app uses it.
+- The stereo mic (`Headset (A2DP, <AirPods name>)`), mic modes and voice enhancement work on AirPods 4, AirPods 4 (ANC), AirPods 5, AirPods Pro 2, Pro 3 and AirPods Max 2. AirPods (1st, 2nd and 3rd gen), AirPods Pro (1st gen) and AirPods Max (1st gen) can't send their mic in stereo: it works through Windows' Hands-Free mode, or through super-airpods with HD voice (experimental), and sound turns mono while an app uses it.
 
 ## Credits and support
 
-wair-pods is a modified version of [WPods](https://github.com/FPNDev/wpods) by fpndev (rimjoeh), released under the GPL-3.0. It keeps WPods' features and its way of handling Bluetooth and audio, rewritten in Rust with a new native interface, and adds the AirPods case popup, its own 3D device animations and its own identity. Fixes from WPods are still ported regularly.
+super-airpods is a modified version of [WPods](https://github.com/FPNDev/wpods) by fpndev (rimjoeh), released under the GPL-3.0. It keeps WPods' features and its way of handling Bluetooth and audio, rewritten in Rust with a new native interface, and adds the AirPods case popup, its own 3D device animations and its own identity. Fixes from WPods are still ported regularly.
 
 Some fixes and features come from pull requests opened on WPods; each commit that ports one names it:
 
@@ -245,15 +245,15 @@ Some fixes and features come from pull requests opened on WPods; each commit tha
 - [@Leo9481](https://github.com/Leo9481) - no heart-rate thread after the session closes ([FPNDev/wpods#48](https://github.com/FPNDev/wpods/pull/48), item 24)
 - [@inevolin](https://github.com/inevolin) - turning off usbip-win2's shutdown task that broke the adapter at startup ([FPNDev/wpods#6](https://github.com/FPNDev/wpods/pull/6))
 
-If wair-pods is useful to you, you can support both projects on Ko-fi: [fpndev](https://ko-fi.com/fpndev), the original author, whose donations buy the test AirPods that make both apps better ([receipts](https://github.com/FPNDev/wpods/discussions/5)), and [Yurcek](https://ko-fi.com/yurcek), who makes wair-pods.
+If super-airpods is useful to you, you can support both projects on Ko-fi: [fpndev](https://ko-fi.com/fpndev), the original author, whose donations buy the test AirPods that make both apps better ([receipts](https://github.com/FPNDev/wpods/discussions/5)), and [Yurcek](https://ko-fi.com/yurcek), who makes super-airpods.
 
 The 3D models behind the device animations are credited in [tools/device-renders/README.md](tools/device-renders/README.md).
 
-## How wair-pods compares
+## How super-airpods compares
 
 There are other projects for AirPods on Windows and beyond. Here is how they line up.
 
-| Feature                                    | wair-pods         | [wpods](https://github.com/FPNDev/wpods) (FPNDev) | [NTPods](https://github.com/arctumn/ntpods) (arctumn) | [NTPods](https://github.com/Ripthulhu/ntpods) (Ripthulhu fork) | [LibrePods](https://github.com/kavishdevar/librepods) | [MagicPods](https://magicpods.app/)  |
+| Feature                                    | super-airpods         | [wpods](https://github.com/FPNDev/wpods) (FPNDev) | [NTPods](https://github.com/arctumn/ntpods) (arctumn) | [NTPods](https://github.com/Ripthulhu/ntpods) (Ripthulhu fork) | [LibrePods](https://github.com/kavishdevar/librepods) | [MagicPods](https://magicpods.app/)  |
 | ------------------------------------------ | ------------- | ------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------ |
 | Platforms                                  | Windows 10/11 | Windows 10/11                                     | Windows 10/11                                         | Windows 11                                                     | Android, Linux                                        | Windows (+ Linux via Steam)          |
 | Price                                      | Free          | Free                                              | Free                                                  | Free                                                           | Free                                                  | Paid (trial)                         |
@@ -275,22 +275,22 @@ There are other projects for AirPods on Windows and beyond. Here is how they lin
 | Head gestures                              | No            | No                                                | No                                                    | No                                                             | Yes (Android)                                         | No                                   |
 | Non-Apple earbuds                          | No            | No                                                | Partial (Beats)                                       | Partial (Powerbeats Pro 2)                                     | No                                                    | Yes (Beats, Galaxy Buds, Sony, more) |
 
-\* Tested on AirPods Pro 2 only so far. Needs hearing set up on an iPhone or iPad first. wair-pods turns Hearing Aid and Media Assist on and off; it doesn't change the hearing settings themselves. Tried it on other AirPods? Please [open an issue](https://github.com/Yurcek/wair-pods/issues).
+\* Tested on AirPods Pro 2 only so far. Needs hearing set up on an iPhone or iPad first. super-airpods turns Hearing Aid and Media Assist on and off; it doesn't change the hearing settings themselves. Tried it on other AirPods? Please [open an issue](https://github.com/Liu223344/super-airpods/issues).
 
-### wair-pods and wpods
+### super-airpods and wpods
 
-wair-pods grew out of wpods, and the two share almost everything: the Bluetooth service, the AirPods features, the mic modes and the design. Fixes from wpods keep coming over. A few things are different in wair-pods:
+super-airpods grew out of wpods, and the two share almost everything: the Bluetooth service, the AirPods features, the mic modes and the design. Fixes from wpods keep coming over. A few things are different in super-airpods:
 
 - **A native app**, written in Rust with the [Rune](https://github.com/anomalyco/rune) interface toolkit (more below).
-- **Limited mode on other adapters.** Some Bluetooth adapters aren't connected over USB, so the AirPods features can't use them. On those, wair-pods still shows the battery and the case popup, connects and disconnects, and runs the mixer and low audio latency. The features that need a USB adapter are hidden.
+- **Limited mode on other adapters.** Some Bluetooth adapters aren't connected over USB, so the AirPods features can't use them. On those, super-airpods still shows the battery and the case popup, connects and disconnects, and runs the mixer and low audio latency. The features that need a USB adapter are hidden.
 - **Heart rate overlay.** On AirPods Pro 3, your pulse can stay on screen, above games and other apps, at the size and place you choose.
 - **3D animations** of each AirPods model on the home page and in the popup.
 
 #### What Rust and Rune bring
 
-wpods is a C# (.NET) app with a C++ helper, and its interface is a React web page shown in WebView2. wair-pods has the same parts, rebuilt in Rust:
+wpods is a C# (.NET) app with a C++ helper, and its interface is a React web page shown in WebView2. super-airpods has the same parts, rebuilt in Rust:
 
-- **No runtimes to install.** There's no .NET and no WebView2. Setup copies wair-pods, its service and usbip-win2, and that's all it needs.
+- **No runtimes to install.** There's no .NET and no WebView2. Setup copies super-airpods, its service and usbip-win2, and that's all it needs.
 - **The interface is drawn by the app itself.** Rune draws it on the GPU through wgpu (Direct3D 12) in the app's own process. There's no browser engine and no WebView2 processes beside it.
 - **One language from the Bluetooth packets to the pixels.** The service, the AirPods protocol, the audio pipeline and the interface are all Rust. Nothing passes between a C# side and a TypeScript side as messages, and nothing crosses into a C++ helper. The interface is rebuilt from the same snapshot of the app's state, so it can't drift out of sync.
 - **No garbage collector in the audio path.** The mic stream, the codecs' glue and the mixer run without GC pauses. The codecs and noise models themselves (FFmpeg, liblc3, RNNoise, DeepFilterNet, WebRTC) are the same native libraries in both apps.
@@ -299,7 +299,7 @@ wpods is a C# (.NET) app with a C++ helper, and its interface is a React web pag
 
 #### Measured
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/benchmark-dark.png"><img src="docs/screenshots/benchmark-light.png" width="720" alt="wair-pods against wpods: the window opens 56% faster, 29% less memory with the window open, 39% less in the background, 83% less for the Bluetooth service"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/benchmark-dark.png"><img src="docs/screenshots/benchmark-light.png" width="720" alt="super-airpods against wpods: the window opens 56% faster, 29% less memory with the window open, 39% less in the background, 83% less for the Bluetooth service"></picture></p>
 
 - **The window opens 56% faster.** It's on screen in 0.23 s instead of 0.53 s, and its content is drawn 40% sooner (0.47 s instead of 0.77 s).
 - **29% less memory with the window open.** The app and its service take 82 MB, against 115 MB, in one process instead of seven.
@@ -310,7 +310,7 @@ Measured on 2026-12-15 on one Windows 11 PC (NVIDIA GPU), against wpods v0.4.5, 
 
 If you like how wpods does things, it's a great app too. Both are free and open source.
 
-Based on each project's README, website and source code as of 2026-10-26 (wpods: v0.4.5, 2026-11-30). If something is wrong, please [open an issue](https://github.com/Yurcek/wair-pods/issues).
+Based on each project's README, website and source code as of 2026-10-26 (wpods: v0.4.5, 2026-11-30). If something is wrong, please [open an issue](https://github.com/Liu223344/super-airpods/issues).
 
 ## Before you install
 
@@ -318,7 +318,7 @@ Based on each project's README, website and source code as of 2026-10-26 (wpods:
 
 - Windows 10 (version 2004 or later) or Windows 11, x64.
 - Administrator rights to install.
-- A Bluetooth adapter connected over USB, built in or a dongle, for every feature. With other adapters wair-pods runs in limited mode: battery, case popup, connecting, mixer and low audio latency.
+- A Bluetooth adapter connected over USB, built in or a dongle, for every feature. With other adapters super-airpods runs in limited mode: battery, case popup, connecting, mixer and low audio latency.
 
 ### Tested adapters
 
@@ -328,16 +328,16 @@ Based on each project's README, website and source code as of 2026-10-26 (wpods:
 
 Thanks to everyone who provided adapter reports!
 
-Other AirPods models and other Bluetooth adapters (Realtek, Qualcomm, Broadcom and others) are supported but haven't been tested yet. On some PCs the Bluetooth adapter is one part of a combined USB device, like the MediaTek RZ616 above. wair-pods supports these too.
+Other AirPods models and other Bluetooth adapters (Realtek, Qualcomm, Broadcom and others) are supported but haven't been tested yet. On some PCs the Bluetooth adapter is one part of a combined USB device, like the MediaTek RZ616 above. super-airpods supports these too.
 
-**Your adapter helps everyone.** Every Bluetooth adapter is a little different, so please tell us how wair-pods works with yours, even if everything just works: [send an adapter report](https://github.com/Yurcek/wair-pods/issues/new?template=adapter_report.yml). It takes two minutes and shows the next person that their adapter is safe to use.
+**Your adapter helps everyone.** Every Bluetooth adapter is a little different, so please tell us how super-airpods works with yours, even if everything just works: [send an adapter report](https://github.com/Liu223344/super-airpods/issues/new?template=adapter_report.yml). It takes two minutes and shows the next person that their adapter is safe to use.
 
 ### What Setup changes
 
-- **Your Bluetooth adapter:** wair-pods' background service takes it over with WinUSB (built into Windows) and hands it back to Windows as a virtual adapter. Your Bluetooth devices keep working.
-- **usbip-win2:** Setup silently installs these Microsoft-signed USB/IP drivers by Vadym Hrynchyshyn (BSD 2-Clause). They provide the virtual Bluetooth adapter and the wair-pods mic.
-- **Reversible:** the adapter goes back to Windows' own driver when you uninstall wair-pods, and on its own if the takeover fails 3 times in 10 minutes.
-- You do this at your own risk. wair-pods comes with no warranty.
+- **Your Bluetooth adapter:** super-airpods' background service takes it over with WinUSB (built into Windows) and hands it back to Windows as a virtual adapter. Your Bluetooth devices keep working.
+- **usbip-win2:** Setup silently installs these Microsoft-signed USB/IP drivers by Vadym Hrynchyshyn (BSD 2-Clause). They provide the virtual Bluetooth adapter and the super-airpods mic.
+- **Reversible:** the adapter goes back to Windows' own driver when you uninstall super-airpods, and on its own if the takeover fails 3 times in 10 minutes.
+- You do this at your own risk. super-airpods comes with no warranty.
 
 ### Upgrading from an older version that used Test Mode
 
@@ -349,14 +349,14 @@ Older versions of WPods needed Windows Test Mode and Secure Boot off. This versi
 2. **Run it.** Read and accept the terms. They explain the Bluetooth adapter takeover.
 3. **Choose your options:**
    - Create a desktop shortcut (off by default).
-   - Start wair-pods when I sign in (on by default).
-   - Keep wair-pods up to date automatically (on by default).
-4. Setup installs wair-pods, its background service and usbip-win2. Restart if Setup asks you to.
-5. **Open wair-pods** and accept the terms on the welcome screen. Open your AirPods case near your PC (AirPods Max: take them out of the Smart Case) and click **Connect**. Not paired yet? Use "Pair new AirPods" or "Open Bluetooth settings".
+   - Start super-airpods when I sign in (on by default).
+   - Keep super-airpods up to date automatically (on by default).
+4. Setup installs super-airpods, its background service and usbip-win2. Restart if Setup asks you to.
+5. **Open super-airpods** and accept the terms on the welcome screen. Open your AirPods case near your PC (AirPods Max: take them out of the Smart Case) and click **Connect**. Not paired yet? Use "Pair new AirPods" or "Open Bluetooth settings".
 
 If the install fails, run Setup again.
 
-**Updating:** wair-pods keeps itself up to date. It checks for new versions, downloads them in the background and installs them the next time wair-pods starts. To update right away, click **Update now** when wair-pods shows a new version. You can turn automatic updates off in wair-pods' Windows settings page. Running a newer Setup by hand works too and keeps your choices.
+**Updating:** super-airpods keeps itself up to date. It checks for new versions, downloads them in the background and installs them the next time super-airpods starts. To update right away, click **Update now** when super-airpods shows a new version. You can turn automatic updates off in super-airpods' Windows settings page. Running a newer Setup by hand works too and keeps your choices.
 
 ## Heart rate backups
 
@@ -364,26 +364,26 @@ Under Windows Settings → Heart Rate → Heart Rate History, export all dates t
 
 ## Uninstall
 
-1. Open Windows **Settings > Apps > Installed apps**, find **wair-pods** and choose **Uninstall**.
-2. Choose whether to also remove your wair-pods settings (No by default). It then gives your Bluetooth adapter back to Windows' own driver and removes wair-pods and the startup entry.
+1. Open Windows **Settings > Apps > Installed apps**, find **super-airpods** and choose **Uninstall**.
+2. Choose whether to also remove your super-airpods settings (No by default). It then gives your Bluetooth adapter back to Windows' own driver and removes super-airpods and the startup entry.
 
 ## Languages
 
-wair-pods speaks 45 languages:
+super-airpods speaks 45 languages:
 
 Arabic, Bangla, Bulgarian, Catalan, Chinese (Simplified; Traditional, Taiwan; Traditional, Hong Kong), Croatian, Czech, Danish, Dutch, English (US, UK, Australia, India), Finnish, French (France, Canada), German, Greek, Gujarati, Hebrew, Hindi, Hungarian, Indonesian, Italian, Japanese, Kannada, Kazakh, Korean, Lithuanian, Malay, Malayalam, Marathi, Norwegian Bokmal, Odia, Polish, Portuguese (Brazil, Portugal), Punjabi, Romanian, Slovak, Slovenian, Spanish (Spain, Latin America, US), Swedish, Tamil, Telugu, Thai, Turkish, Ukrainian, Urdu and Vietnamese.
 
-Arabic, Hebrew and Urdu use a right-to-left layout. Translations other than English and Ukrainian were made with AI help and have not been reviewed by native speakers yet. Spotted something off? Please [open an issue](https://github.com/Yurcek/wair-pods/issues).
+Arabic, Hebrew and Urdu use a right-to-left layout. Translations other than English and Ukrainian were made with AI help and have not been reviewed by native speakers yet. Spotted something off? Please [open an issue](https://github.com/Liu223344/super-airpods/issues).
 
-Choose "Same as Windows" or pick a language in wair-pods' Windows settings page. It switches right away.
+Choose "Same as Windows" or pick a language in super-airpods' Windows settings page. It switches right away.
 
 ## Help and feedback
 
-Found a bug, have an idea, or something doesn't work with your AirPods? Please [open an issue](https://github.com/Yurcek/wair-pods/issues/new/choose).
+Found a bug, have an idea, or something doesn't work with your AirPods? Please [open an issue](https://github.com/Liu223344/super-airpods/issues/new/choose).
 
 ### Reporting a problem
 
-The issue form asks for a few details. They help us find the cause much faster, especially your Bluetooth adapter and the wair-pods logs.
+The issue form asks for a few details. They help us find the cause much faster, especially your Bluetooth adapter and the super-airpods logs.
 
 <details>
 <summary>How do I find my Bluetooth adapter?</summary>
@@ -397,9 +397,9 @@ Put the name and that line in your report.
 </details>
 
 <details>
-<summary>How do I get the wair-pods logs?</summary>
+<summary>How do I get the super-airpods logs?</summary>
 
-wair-pods keeps two logs:
+super-airpods keeps two logs:
 
 - The background service: `C:\ProgramData\wair-pods\logs`
 - The app: `%LOCALAPPDATA%\wair-pods\logs` (paste this into the File Explorer address bar)
@@ -418,9 +418,9 @@ Press **Win+R**, type `winver` and press Enter. Copy the version and build, for 
 </details>
 
 <details>
-<summary>Which wair-pods version do I have?</summary>
+<summary>Which super-airpods version do I have?</summary>
 
-Open wair-pods' Windows settings page. The version is shown under **Updates**.
+Open super-airpods' Windows settings page. The version is shown under **Updates**.
 
 </details>
 
@@ -434,9 +434,9 @@ wair-pods is a Rust workspace: `crates/wair-app` (the app, with the [Rune](https
 
 ## License and legal
 
-wair-pods is free software under the GPL-3.0 license. See [LICENSE](LICENSE). Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
-wair-pods is not made, affiliated with, sponsored, endorsed or supported by Apple Inc.
+super-airpods is free software under the GPL-3.0 license. See [LICENSE](LICENSE). Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+super-airpods is not made, affiliated with, sponsored, endorsed or supported by Apple Inc.
 
 Apple, AirPods, AirPods Pro, AirPods Max, iPhone, iPad and Mac are trademarks of Apple Inc., registered in the U.S. and other countries. Feature names (Noise Cancellation, Transparency, Adaptive, Conversation Awareness, Personalized Volume, Hearing Assistance, Hearing Aid, Media Assist, Standard, Voice Isolation, Wide Spectrum) are Apple's names, used only to describe compatibility.
 
-wair-pods is provided as is, without warranty of any kind. Heart rate is not a medical device and is not for medical use.
+super-airpods is provided as is, without warranty of any kind. Heart rate is not a medical device and is not for medical use.
