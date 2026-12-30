@@ -8,7 +8,7 @@
 
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
-[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.7/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
+[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.8/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
 
 Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
@@ -27,6 +27,7 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 | 操作 | 效果 |
 | --- | --- |
+| 展开电池详情 | 查看最近 1 小时或 24 小时的电量变化，悬停查看实测值。耳机持续放电并积累足够读数后可查看预计剩余续航 |
 | 打开充电盒 | 查看左右耳和充电盒电量。关闭自动连接时可点「连接」，开启后自动尝试连接 |
 | 点击「正在连接」 | 取消这次连接。连接成功时，原弹窗切换到控制面板并停留 5 秒 |
 | 左键点击托盘图标 | 快捷面板从托盘位置弹出。再次点击图标或点击面板外部即可收起 |
@@ -37,7 +38,7 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 ## 首次安装
 
-1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.7/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
+1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.8/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
 2. 使用管理员权限运行安装向导。super-airpods 沿用旧版的安装标识，会覆盖已有版本。0.5.4 或更早的版本仍检查原项目，请手动下载并安装新版。
 3. 按向导完成安装，如提示重启请重启。首次打开时阅读欢迎页，在 Windows 蓝牙设置中配对 AirPods。
 4. 右键托盘图标进入「设置」，在 Windows 设置页找到「AirPods 充电盒弹窗」和「打开充电盒时连接」。想手动决定何时连接，就关闭后者并从弹窗点「连接」。
@@ -51,10 +52,10 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 ```
 
-`0.5.7` 的校验值为
+`0.5.8` 的校验值为
 
 ```text
-08d9502d63c35f10a9958884a2eea9d8573d5c08b840facf16c3337949431962
+65714d5567d94d3219a94665542e61d67e08f7af61d288cbfb621825f2674582
 ```
 
 </details>
@@ -70,11 +71,11 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 ## 版本更新
 
-已安装 0.5.5 的用户可以在软件中检查更新，也可以下载本页的安装包覆盖安装。
+已安装 0.5.5 或更高版本的用户可以在软件中检查更新，也可以下载本页的安装包覆盖安装。
 
 从 0.5.5 开始，后台服务启动时检查一次，之后每 5 小时向 [Liu223344/super-airpods](https://github.com/Liu223344/super-airpods/releases) 查询最新正式版。也可以右键托盘图标，打开「设置 → Windows 设置 → 更新」，点击「检查更新」。
 
-检查只读取版本信息。**只有点击「立即更新」后，程序才会下载、校验并安装新版本。** 如果检查后安装包发生变化，需要重新确认。关闭提示、重启应用或重启电脑均不会自动安装。更新会短暂中断蓝牙，请避开通话或游戏。
+检查只读取版本信息。从 0.5.8 起，点击「下载更新」后可查看进度和百分比，点击圆环可取消下载。**下载完成后，只有点击「安装」才会开始安装。** 如果检查后安装包发生变化，需要重新确认。关闭提示、重启应用或重启电脑均不会自动安装。更新会短暂中断蓝牙，请避开通话或游戏。
 
 ## 更多设置
 
@@ -139,7 +140,7 @@ cargo test --locked
 .\build.ps1
 ```
 
-安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.7`。
+安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.8`。
 
 ## 项目来源与许可
 
