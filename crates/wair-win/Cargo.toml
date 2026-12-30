@@ -35,7 +35,9 @@ windows-sys = { version = "0.61", features = [
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Devices_Bluetooth_Advertisement",
+    "Devices_Enumeration",
     "Foundation_Collections",
+    "Media_Audio",
     "Storage_Streams",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_Audio",

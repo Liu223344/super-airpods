@@ -17,6 +17,8 @@ use wair_audio::models::catalog::{self, MicOption};
 use wair_audio::pipeline::MicStatus;
 use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK_PERCENT, MicMode, MicSide, StemModes};
 
+mod audio_sources_page;
+pub use audio_sources_page::audio_sources;
 mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
@@ -752,6 +754,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
         audio.push(nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes));
     }
     audio.push(nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer));
+    audio.push(nav_row("to-audio-sources", &t("sources.title"), Some(&t("sources.desc")), Page::AudioSources));
 
     let mut heart = Vec::new();
     let supported = !limited && (pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE))

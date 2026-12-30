@@ -25,6 +25,7 @@
 pub mod aap;
 pub mod aes;
 pub mod audio;
+pub mod audio_sink;
 pub mod ble;
 pub mod bluetooth;
 pub mod console;
