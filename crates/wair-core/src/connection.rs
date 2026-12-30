@@ -52,8 +52,13 @@ pub trait Platform: Send + Sync + 'static {
     /// Turns Windows' Hands-Free service for the pair on or off; `changing` runs just before a real
     /// change. Errors carry the Win32 code.
     fn set_hands_free(&self, address: u64, enabled: bool, changing: &mut dyn FnMut()) -> io::Result<()>;
-    /// Whether Windows' Hands-Free service is on for the pair; false when it is not paired.
-    fn hands_free_enabled(&self, address: u64) -> bool;
+    /// Unknown while Windows cannot enumerate the pair's services.
+    fn hands_free_enabled(&self, address: u64) -> Option<bool>;
+    /// True only when no active render or capture session was found for this pair.
+    fn audio_idle(&self, address: u64) -> bool;
+    /// Some(true) only when stereo playback is ready and the Hands-Free mic is idle.
+    /// Some(false) while recording; None when playback or the mic cannot be verified.
+    fn safe_to_disable_hands_free(&self, address: u64) -> Option<bool>;
     /// Install date (FILETIME) of the pair's present Windows device entry.
     fn install_date(&self, address: u64) -> Option<u64>;
     /// Whether any of the pair's entries, present or not, has install date `date`.
@@ -438,7 +443,7 @@ impl ConnectionManager {
         let attached = lock(&sh.current).session.as_ref().is_some_and(|s| s.session.address() == address);
         if changed && attached {
             let (retries, delay) = if off { (1, 750) } else { (3, 1000) };
-            sh.apply_hands_free(address, off, &mut || {}, retries, delay)?;
+            sh.apply_hands_free(address, off, &mut || {}, retries, delay, || true)?;
         }
         Ok(())
     }
@@ -500,10 +505,14 @@ impl Shared {
 
     /// Retries the transient errors Windows reports right after a connect, or for a second or two
     /// after a disable.
-    fn apply_hands_free(&self, address: u64, disable: bool, changing: &mut dyn FnMut(), retries: u32, delay_ms: u64) -> io::Result<()> {
+    fn apply_hands_free(
+        &self, address: u64, disable: bool, changing: &mut dyn FnMut(), retries: u32, delay_ms: u64,
+        mut can_apply: impl FnMut() -> bool,
+    ) -> io::Result<()> {
         log::info!("hands-free {}: {}", mac(address), if disable { "disable" } else { "enable" });
         let mut attempt = 1;
         loop {
+            if !can_apply() { return Ok(()); }
             match self.platform.set_hands_free(address, !disable, changing) {
                 Ok(()) => return Ok(()),
                 Err(e) if attempt <= retries && e.raw_os_error().is_some_and(|c| HANDS_FREE_TRANSIENT.contains(&c)) => {
@@ -821,6 +830,13 @@ impl Worker {
             self.remove_retry(a);
             return;
         }
+        // A fresh control session reinitializes the audio helpers. After the initial
+        // three silent sessions, defer background recovery until Windows confirms idle.
+        if retry.no_reports >= NO_REPORT_SESSIONS && !self.platform().audio_idle(a) {
+            log::info!("attach {}: deferring silent-session retry while audio is busy or unknown", mac(a));
+            self.schedule_retry(a);
+            return;
+        }
         if !self.try_attach(a, &reason) {
             self.schedule_retry(a);
         }
@@ -830,14 +846,18 @@ impl Worker {
         if self.stopped || !self.shared.control_ready.load(Ordering::Acquire) {
             return false;
         }
-        lock(&self.shared.open_errors).remove(&a);
         if !self.platform().is_listed(a) {
+            lock(&self.shared.open_errors).remove(&a);
             log::warn!("attach {} ({reason}): no AAP service device", mac(a));
             return false;
         }
         log::info!("attach {} ({reason}): engine running, link={}, calling open_aap", mac(a), self.platform().is_up(a));
         let transport = match self.platform().open_aap(a) {
-            Ok(t) => t,
+            Ok(t) => {
+                // Keep BUSY visible until a new open has actually succeeded.
+                lock(&self.shared.open_errors).remove(&a);
+                t
+            }
             Err(code) => {
                 lock(&self.shared.open_errors).insert(a, code);
                 log::warn!("attach {} ({reason}): open failed, Win32 error {code}, up={}", mac(a), self.platform().is_up(a));
@@ -1057,29 +1077,56 @@ fn hands_free_on_attach(shared: &Shared, a: u64, id: u64) {
     let current = || lock(&shared.current).session.as_ref()
         .filter(|s| s.id == id && s.session.address() == a).map(|s| s.session.clone());
     let Some(session) = current() else { return };
-    let mut settings = shared.profile.host_settings(a);
+    let settings = shared.profile.host_settings(a);
     let hd_voice = shared.hd_voice_on(a, &settings);
     shared.emit(ManagerEvent::HdVoiceChanged(a, hd_voice));
     let disable = settings.disable_hands_free || hd_voice;
-    // Windows sets up the pair's audio endpoints right after the link comes up; turning Hands-Free
-    // off during that leaves the stereo output without sound until Hands-Free connects again.
-    if disable && shared.platform.hands_free_enabled(a) {
-        log::info!("hands-free {}: on in Windows, turned off once its audio is set up", mac(a));
-        let same = || current().is_some();
-        // Also not during a call: that would leave the stereo output paused for good.
-        loop {
-            thread::sleep(shared.timings.ms(HANDS_FREE_SETTLE_MS));
-            if !(same() && session.call_audio()) {
-                break;
-            }
+    let still_wanted = || {
+        if !shared.control_ready.load(Ordering::Acquire) || current().is_none() || !shared.platform.is_up(a) {
+            return false;
         }
-        // Detached meanwhile: the next attach applies it. A settings change meanwhile applied its own.
-        settings = shared.profile.host_settings(a);
-        if !same() || !(settings.disable_hands_free || shared.hd_voice_on(a, &settings)) {
-            log::info!("hands-free {}: left as it is (detached or no longer wanted off)", mac(a));
-            return;
-        }
+        let settings = shared.profile.host_settings(a);
+        disable == (settings.disable_hands_free || shared.hd_voice_on(a, &settings))
+    };
+    if disable {
+        // A failed query during enumeration is not evidence that the service is off.
+        // Never change it during endpoint setup, even if a later query could succeed.
+        if shared.platform.hands_free_enabled(a) == Some(false) { return; }
+        thread::sleep(shared.timings.ms(HANDS_FREE_SETTLE_MS));
     }
+    let mut attempted = false;
+    let can_apply = || {
+        if !disable { return still_wanted(); }
+        // A call may last indefinitely. Bound probes when the adapter/endpoint is missing.
+        let mut unknown = 0;
+        while still_wanted() {
+            let ready = match shared.platform.hands_free_enabled(a) {
+                Some(false) => return false,
+                None => None,
+                Some(true) if session.call_audio() => Some(false),
+                Some(true) if {
+                    let state = session.state();
+                    state.status != SessionStatus::Ready || !state.initial_report_done()
+                } => None,
+                Some(true) => shared.platform.safe_to_disable_hands_free(a),
+            };
+            if ready == Some(true) {
+                attempted = true;
+                return still_wanted() && !session.call_audio();
+            }
+            // Do not keep the UI in HandsFreeChanging after a transient Windows error.
+            if attempted { return false; }
+            if ready.is_none() {
+                unknown += 1;
+                if unknown >= 3 {
+                    log::warn!("hands-free {}: stereo output or mic not verified; leaving Windows unchanged", mac(a));
+                    return false;
+                }
+            }
+            thread::sleep(shared.timings.ms(HANDS_FREE_SETTLE_MS));
+        }
+        false
+    };
     let mut changing = false;
     let result = shared.apply_hands_free(
         a,
@@ -1092,6 +1139,7 @@ fn hands_free_on_attach(shared: &Shared, a: u64, id: u64) {
         },
         1,
         750,
+        can_apply,
     );
     if let Err(e) = &result {
         log::warn!("hands-free on attach failed: {e}");

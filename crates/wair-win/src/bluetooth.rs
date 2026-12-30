@@ -141,8 +141,11 @@ fn hands_free_result(result: u32, enabled: bool, current: Option<bool>) -> u32 {
 /// when the device is not paired on any radio.
 pub fn set_hands_free(address: u64, enabled: bool, changing: &mut dyn FnMut()) -> io::Result<()> {
     let device = find_paired(address).ok_or_else(|| io::Error::from_raw_os_error(ERROR_NOT_FOUND as i32))?;
-    if hands_free_enabled(&device).ok() == Some(enabled) {
-        return Ok(());
+    match hands_free_enabled(&device) {
+        Ok(current) if current == enabled => return Ok(()),
+        // Never disable on a failed last-minute verification during service enumeration.
+        Err(code) if !enabled => return Err(io::Error::from_raw_os_error(code as i32)),
+        _ => {}
     }
     changing();
     // SAFETY: the radio is open; info and the GUID outlive the call.
@@ -161,9 +164,8 @@ pub fn set_hands_free(address: u64, enabled: bool, changing: &mut dyn FnMut()) -
     Err(io::Error::from_raw_os_error(result as i32))
 }
 
-/// Whether Windows' Hands-Free service is on for the paired device; false when it is not paired
-/// or the query fails.
-pub fn hands_free_on(address: u64) -> bool { find_paired(address).is_some_and(|d| hands_free_enabled(&d) == Ok(true)) }
+/// Unknown when the device or its list of enabled services cannot be read.
+pub fn hands_free_on(address: u64) -> Option<bool> { hands_free_enabled(&find_paired(address)?).ok() }
 
 /// Whether Hands-Free is among the device's enabled services; the error is the Win32 code.
 fn hands_free_enabled(device: &PairedDevice) -> Result<bool, u32> {

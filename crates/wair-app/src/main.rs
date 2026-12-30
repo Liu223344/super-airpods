@@ -315,10 +315,45 @@ fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
 /// The home card's art width (2:1, as on the case card); its batteries sit under its two halves.
 const HOME_ART_W: f32 = 328.0;
 
+fn sound_check(address: u64, result: backend::Playback, p: &ui::Pal) -> El {
+    use backend::Playback::*;
+    let words = match result {
+        Remote => t("sound.remote"),
+        NoOutput => t("sound.noOutput"),
+        Checking => t("sound.checking"),
+        Reconnecting => t("sound.reconnecting"),
+        Disconnected => t("sound.disconnected"),
+        OtherOutput => t("sound.other"),
+        Silent => t("sound.silent"),
+        VoiceBusy => t("sound.busy"),
+        Format(Some(rate)) => tf("sound.rate", &[("rate", &rate.to_string())]),
+        Format(None) => t("sound.format"),
+        Available => t("sound.available"),
+        Unknown => t("sound.unknown"),
+    };
+    let panel = surface(col().key("sound-result").w_full().padding(14.0).gap(12.0), 16.0, p)
+        .child(text(words).role("status").w_full().wrap().font(TextStyle::new(13.0, 510.0)).color(p.label2));
+    if matches!(result, Checking | Reconnecting) { return panel; }
+    let repair = result == Disconnected;
+    let action = t(if repair { "sound.reconnect" } else { "sound.settings" });
+    panel.child(row().w_full().gap(16.0).center()
+        .child(row().key("sound-action").h(30.0).px(10.0).center().radius(15.0).fill(blue().alpha(0.14))
+            .role("button").label(action.clone())
+            .on_press(move |_: &mut State| {
+                if repair { command(|c| c.check_playback(address, true)); }
+                else { pages::launch("ms-settings:sound"); }
+            })
+            .child(label(&action, 13.0, 620.0, blue())))
+        .child(row().key("sound-close").h(30.0).px(8.0).center().role("button").label(t("sound.close"))
+            .on_press(move |_: &mut State| command(|c| if matches!(result, Remote | NoOutput) { c.dismiss_route() } else { c.dismiss_playback() }))
+            .child(label(&t("sound.close"), 13.0, 560.0, p.label2))))
+}
+
 fn device_card(s: &State, d: &Pair, p: &ui::Pal) -> El {
     let (mut status, dot) = status_text(d.conn);
     if d.conn == Conn::AttachFailed && let Some(code) = d.open_error {
-        status.push_str(&format!(" · AAP {code}"));
+        if code == 170 { status = t("status.controlBusy"); }
+        else { status.push_str(&format!(" · AAP {code}")); }
     }
     let address = d.address;
     let button = match d.conn {
@@ -343,8 +378,24 @@ fn device_card(s: &State, d: &Pair, p: &ui::Pal) -> El {
         .child(row().gap(6.0).center_y()
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
             .child(label(&status, 13.0, 500.0, p.label2)));
+    if d.conn == Conn::AttachFailed && d.open_error == Some(170) {
+        card = card.child(text(t("status.busyHelp")).w_full().wrap().font(TextStyle::new(13.0, 510.0)).color(p.label2));
+    }
+    if d.link_up && let Some(route) = s.snap.route {
+        card = card.child(sound_check(address, route, p));
+    }
     if d.conn == Conn::Connected {
         card = card.children(batteries(s, d, p));
+    }
+    if d.conn == Conn::Connected && s.snap.attached == Some(address) && !s.snap.limited() {
+        let busy = matches!(s.snap.playback, Some(backend::Playback::Checking | backend::Playback::Reconnecting));
+        card = card.child(row().gap(10.0).center().child(button)
+            .child(row().key("check-sound").h(34.0).px(16.0).center().radius(17.0).continuous_corners()
+                .fill(ui::fill()).hover_brightness(1.04).disabled(busy || s.snap.route.is_some())
+                .role("button").label(t("sound.check"))
+                .on_press(move |_: &mut State| command(|c| c.check_playback(address, false)))
+                .child(label(&t("sound.check"), 15.0, 600.0, blue()))));
+        return card.children(s.snap.playback.filter(|_| s.snap.route.is_none()).map(|result| sound_check(address, result, p)));
     }
     if s.snap.service.control_blocked() && d.conn != Conn::Connected { card } else { card.child(button) }
 }
@@ -454,6 +505,7 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::RetryFailed => t("adapter.retryFailed"),
         Toast::AdapterReady => t("adapter.recovered"),
         Toast::ControlUnavailable => t("status.controlUnavailable"),
+        Toast::HandsFreeBusy => t("sound.handsFreeBusy"),
         Toast::UpdateFailed(code) => coded("toast.updateFailed", Some(code)),
     };
     Some(row().key("toast").w_full().padding(12.0).gap(10.0).center_y().radius(14.0).continuous_corners().fill(ui::toast_fill())
@@ -644,6 +696,13 @@ fn demo_state() -> State {
         s.snap.mixer = backend::MixerView { enabled: true, ..Default::default() };
     }
     demo_service(&mut s, args.iter().position(|a| a == "--service").and_then(|i| args.get(i + 1)).map(String::as_str));
+    if args.iter().any(|a| a == "--remote-output") { s.snap.route = Some(backend::Playback::Remote); }
+    s.snap.playback = match args.iter().position(|a| a == "--playback").and_then(|i| args.get(i + 1)).map(String::as_str) {
+        Some("missing") => Some(backend::Playback::Disconnected),
+        Some("other") => Some(backend::Playback::OtherOutput),
+        Some("silent") => Some(backend::Playback::Silent),
+        _ => None,
+    };
     // A shortcut of every kind on the Hotkeys page.
     if s.page == Page::Hotkeys {
         use wair_core::settings::Shortcut;
@@ -696,7 +755,7 @@ fn demo_service(s: &mut State, which: Option<&str>) {
             if let Some(pair) = s.snap.pairs.first_mut() {
                 pair.link_up = matches!(which, Some("native" | "control"));
                 pair.conn = if pair.link_up { Conn::AttachFailed } else { Conn::NotConnected };
-                pair.open_error = (which == Some("control")).then_some(1167);
+                pair.open_error = (which == Some("control")).then_some(if std::env::args().any(|a| a == "--busy-control") { 170 } else { 1167 });
             }
             if which == Some("takeover") { s.takeover = pages::Takeover::Confirm; }
         }
@@ -1034,6 +1093,32 @@ fn main() {
         log::info!("another wair-pods runs; arguments handed to it");
         return;
     }
+    let live = !demo && (!headless || std::env::args().any(|a| a == "--live"));
+    let _instance = if live {
+        match wair_win::instance::claim(startup) {
+            Ok(Some(guard)) => {
+                logging::diagnostic("frontend started");
+                Some(guard)
+            }
+            result => {
+                let key = match result {
+                    Err(e) => {
+                        logging::diagnostic(&format!("instance lock failed: {e}"));
+                        "status.instanceError"
+                    }
+                    _ => {
+                        logging::diagnostic("duplicate or secondary startup skipped");
+                        "status.instanceBusy"
+                    }
+                };
+                if !startup && !headless {
+                    i18n::init("system");
+                    wair_win::instance::notice(&t(key));
+                }
+                return;
+            }
+        }
+    } else { None };
     if !demo && !headless {
         match wair_win::startup::adopt_legacy() {
             Ok(true) => log::info!("startup: the C# app's Run value moved to wair-pods"),
@@ -1128,7 +1213,7 @@ fn main() {
     let opener = handle.clone();
     popup::OPEN_MAIN.set(Box::new(move || opener.open())).ok();
     // Headless snapshots and scenes run without the core, unless asked for with --live.
-    if !demo && (std::env::args().any(|a| a == "--live") || !std::env::args().any(|a| a == "--snap" || a == "--scene")) {
+    if live {
         start_backend(handle.clone());
     } else {
         i18n::init(&lang_arg().unwrap_or_else(|| "system".into()));

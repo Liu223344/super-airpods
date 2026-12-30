@@ -30,6 +30,7 @@ use crate::platform::WinPlatform;
 
 #[derive(Debug)]
 pub enum AppEvent<'a> {
+    OutputChanged,
     Manager(ManagerEvent<'a>),
     Nearby(NearbyEvent<'a>),
     /// Every proximity advert of a known model, read without keys (see [`Runtime::glance`]).
@@ -449,6 +450,7 @@ impl Runtime {
 
         let p = parts.clone();
         let output = DefaultOutputWatcher::start(move || {
+            listener(AppEvent::OutputChanged);
             if let Some(m) = p.manager() {
                 follow_default_output(&m);
             }

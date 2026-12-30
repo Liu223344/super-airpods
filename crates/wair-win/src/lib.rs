@@ -28,6 +28,7 @@ pub mod audio;
 pub mod ble;
 pub mod bluetooth;
 pub mod console;
+pub mod instance;
 mod com;
 pub mod default_output;
 pub mod dpapi;

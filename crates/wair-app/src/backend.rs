@@ -34,6 +34,9 @@ use wair_win::service_status::{self, Change, ServiceStatus, State as ServiceStat
 use crate::audio::{Media, MicLoading};
 use crate::case_popup::CasePopup;
 
+mod playback;
+pub use playback::Playback;
+
 /// How a pair stands, for its status line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conn {
@@ -192,31 +195,14 @@ fn pair_of_model<'a>(devices: &'a [KnownDevice], model: &AirPodsModel) -> Option
 /// Exact levels older than this give way to the clear ones.
 const EXACT_FRESH: Duration = Duration::from_secs(30);
 
-/// Issue #29: once Windows has set the pair's audio up, logs whether its speaker endpoint opens;
-/// a stored format that differs from the link's leaves it silent. Logged only, for now.
-fn check_render_format(address: u64) {
-    let started = thread::Builder::new().name("render-format".into()).spawn(move || {
-        thread::sleep(Duration::from_secs(8));
-        let mac = wair_core::mac::format(address);
-        match wair_win::audio::check_render_format(address) {
-            Ok(wair_win::audio::RenderFormat::Mismatch { rate, link_rates }) => log::warn!(
-                "audio {mac}: the speaker endpoint does not open at its stored {rate} Hz (AUDCLNT_E_UNSUPPORTED_FORMAT); it takes {link_rates:?} Hz.                  Setting its format in Sound settings to that rate brings the sound back (issue #29)"
-            ),
-            Ok(found) => log::info!("audio {mac}: speaker endpoint {found:?}"),
-            Err(e) => log::info!("audio {mac}: speaker endpoint not checked: {e}"),
-        }
-    });
-    if let Err(e) = started {
-        log::warn!("render-format: no thread: {e}");
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub pairs: Vec<Pair>,
     pub attached: Option<u64>,
     /// This snapshot completes a user request for the attached pair.
     pub manual_attachment: bool,
+    pub playback: Option<Playback>,
+    pub route: Option<Playback>,
     pub live: Option<Live>,
     pub offers: Vec<NearbyOffer>,
     /// The case popup: the pair's last advert and the presentation number.
@@ -325,6 +311,7 @@ pub enum Toast {
     AdapterReady,
     RetryFailed,
     ControlUnavailable,
+    HandsFreeBusy,
     /// An update failed: "D1" check, "D2" download, "D3" install.
     UpdateFailed(&'static str),
 }
@@ -348,6 +335,8 @@ pub struct Core {
     case: Mutex<(CasePopup, Option<CaseAdvertisement>)>,
     /// Explicit Connect requests, consumed on attach or cleared on cancel/failure.
     manual: Mutex<HashMap<u64, Instant>>,
+    playback: Mutex<playback::Check>,
+    route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
     /// Limited mode's connected pair, as last handed to the media helpers.
@@ -384,9 +373,6 @@ fn update_code(error: &str) -> &'static str {
 const SERVICE_DOWN_TOAST: Duration = Duration::from_secs(10);
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
-
-/// How long a Hands-Free drop may take before the change goes ahead anyway (`HandsFreeDropTimeout`).
-const HANDS_FREE_DROP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -443,6 +429,8 @@ pub fn start() -> io::Result<String> {
         wake: Condvar::new(),
         case: Mutex::default(),
         manual: Mutex::default(),
+        playback: Mutex::default(),
+        route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
         sinks: Mutex::default(),
@@ -458,6 +446,7 @@ pub fn start() -> io::Result<String> {
     let c = core.clone();
     let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
     *lock(&core.runtime) = Some(Arc::new(runtime));
+    core.output_changed();
     if let Some(m) = core.media() {
         m.resync();
     }
@@ -502,6 +491,7 @@ impl Core {
 
     fn on_event(&self, e: AppEvent) {
         match e {
+            AppEvent::OutputChanged => self.output_changed(),
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
                 if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame) {
                     crate::heart_overlay::sample(a, bpm);
@@ -521,11 +511,12 @@ impl Core {
                 if let Some(m) = self.media() {
                     m.attached(a);
                 }
-                check_render_format(a);
+                self.watch_playback(a);
                 self.heart_overlay_auto_start(a);
                 self.mark();
             }
             AppEvent::Manager(ManagerEvent::Detached(a)) => {
+                lock(&self.playback).clear();
                 if let Some(m) = self.media() {
                     m.detached(a);
                 }
@@ -712,7 +703,7 @@ impl Core {
             .map(|d| {
                 // As TrayApp.Conn picks it.
                 let offer_connecting = offers.iter().any(|o| o.address == d.address && o.state == OfferState::Connecting);
-                let open_error = if d.link_up && rt.manager.control_ready() { rt.manager.open_error(d.address) } else { None };
+                let open_error = if !d.attached && d.link_up && rt.manager.control_ready() { rt.manager.open_error(d.address) } else { None };
                 let conn = if rt.rejecting_auto_link(d.address) {
                     Conn::NotConnected
                 } else if service.native() || service.starting() {
@@ -856,7 +847,8 @@ impl Core {
                 offer.state = OfferState::Connecting;
             }
         }
-        Snapshot { pairs, attached, manual_attachment, live, offers, case: case_card, prefs, mixer, mic, service }
+        let playback = lock(&self.playback).for_pair(attached);
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -1025,7 +1017,7 @@ impl Core {
         self.spawn("hands-free", move |core, rt| {
             if let Err(e) = core.change_host_settings(rt, address, |h| h.disable_hands_free = off) {
                 log::warn!("hands-free {off}: {e}");
-                core.toast(Toast::NoResponse, address);
+                core.toast(if e.kind() == io::ErrorKind::WouldBlock { Toast::HandsFreeBusy } else { Toast::NoResponse }, address);
             }
             core.mark();
         });
@@ -1034,41 +1026,26 @@ impl Core {
     /// Changes a pair's host settings through the manager (Windows' side applies at once while it
     /// is attached) and tells the audio helpers, as `SettingsStore.HostSettingsChanged` did.
     fn change_host_settings(&self, rt: &Runtime, address: u64, f: impl Fn(&mut HostSettings)) -> io::Result<()> {
-        let mut before = self.profile.host_settings(address);
+        let before = self.profile.host_settings(address);
         let mut settings = before.clone();
         f(&mut settings);
         if settings == before {
             return Ok(());
         }
-        // Turning Windows' Hands-Free off (HD voice does too) while it is in use leaves the A2DP
-        // stream paused for good: it is dropped first (`DropHandsFreeAsync`).
+        // Do not disconnect a live call or tear down its playback route. Leave both
+        // the saved preference and the Windows profile unchanged until it ends.
         let hands_free_off = |h: &HostSettings| h.disable_hands_free || rt.manager.hd_voice_on(address, h);
-        if hands_free_off(&settings) && !hands_free_off(&before) && let Some(m) = self.media() && m.mic.hands_free_in_use() {
-            self.drop_hands_free(&m, address);
-            before = self.profile.host_settings(address);
-            settings = before.clone();
-            f(&mut settings);
+        if hands_free_off(&settings) && !hands_free_off(&before)
+            && let Some(session) = rt.manager.session().filter(|s| s.address() == address)
+            && (!self.voice_idle(&session) || !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, &session)))
+        {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Hands-Free is busy or unverified"));
         }
         rt.manager.set_host_settings(address, settings.clone())?;
         if let Some(m) = self.media() {
             m.host_settings_changed(address, &settings);
         }
         Ok(())
-    }
-
-    /// Disconnects only the pair's Hands-Free (A2DP stays) and waits, at most 5 s, until it is no
-    /// longer in use.
-    fn drop_hands_free(&self, media: &Media, address: u64) {
-        let r = wair_win::audio::disconnect_hands_free(address);
-        log::info!("hands-free {}: in use, disconnect hands-free: {r:?}", wair_core::mac::format(address));
-        if r.is_err() {
-            return;
-        }
-        if media.mic.wait_hands_free_ended(HANDS_FREE_DROP_TIMEOUT) {
-            log::info!("hands-free: no longer in use");
-        } else {
-            log::warn!("hands-free: still in use after {} s", HANDS_FREE_DROP_TIMEOUT.as_secs());
-        }
     }
 
     /// [`Core::change_host_settings`] for the attached pair only, for the hotkeys: false when it is
@@ -1135,7 +1112,7 @@ impl Core {
                 log::info!("{what}: the pair is not attached");
             } else if let Err(e) = core.change_host_settings(rt, address, f) {
                 log::warn!("{what}: {e}");
-                core.toast(Toast::NoResponse, address);
+                core.toast(if e.kind() == io::ErrorKind::WouldBlock { Toast::HandsFreeBusy } else { Toast::NoResponse }, address);
             }
             core.mark();
         });
