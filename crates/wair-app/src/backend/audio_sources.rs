@@ -12,11 +12,12 @@ use super::{Core, get, lock};
 pub use wair_win::audio_sink::SinkStatus as AudioSourceStatus;
 
 /// Estimated Bluetooth radio airtime weights (100 = comfortable single-adapter ceiling).
+/// Calibrated so one A2DP Sink source plus AirPods output already exceeds 100% on a single PC adapter.
 pub const LOAD_CAPACITY: u32 = 100;
-pub const LOAD_PERIPHERALS: u32 = 5;
-pub const LOAD_AIRPODS_OUT: u32 = 35;
-pub const LOAD_MIC_UP: u32 = 20;
-pub const LOAD_A2DP_SOURCE: u32 = 45;
+pub const LOAD_PERIPHERALS: u32 = 10;
+pub const LOAD_AIRPODS_OUT: u32 = 40;
+pub const LOAD_MIC_UP: u32 = 25;
+pub const LOAD_A2DP_SOURCE: u32 = 55;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadBand {
@@ -223,24 +224,24 @@ mod tests {
     #[test]
     fn bluetooth_load_budget_flags_concurrent_a2dp_overload() {
         let none = BluetoothLoad::estimate(true, false, &[]);
-        assert_eq!(none.total, 40);
+        assert_eq!(none.total, 50);
         assert_eq!(none.band, LoadBand::Ok);
 
-        let one = BluetoothLoad::estimate(true, false, &[src("iPhone", SinkStatus::Connected)]);
-        assert_eq!(one.total, 85);
-        assert_eq!(one.band, LoadBand::High);
+        let with_mic = BluetoothLoad::estimate(true, true, &[]);
+        assert_eq!(with_mic.total, 75);
+        assert_eq!(with_mic.band, LoadBand::Ok);
 
-        let one_with_mic = BluetoothLoad::estimate(true, true, &[src("iPhone", SinkStatus::Connected)]);
-        assert_eq!(one_with_mic.total, 105);
-        assert_eq!(one_with_mic.band, LoadBand::Overloaded);
+        let one = BluetoothLoad::estimate(true, false, &[src("iPhone", SinkStatus::Connected)]);
+        assert_eq!(one.total, 105);
+        assert_eq!(one.band, LoadBand::Overloaded);
 
         let two = BluetoothLoad::estimate(
             true,
             false,
             &[src("iPhone", SinkStatus::Connected), src("SU", SinkStatus::Connected)],
         );
-        assert_eq!(two.total, 130);
+        assert_eq!(two.total, 160);
         assert_eq!(two.band, LoadBand::Overloaded);
-        assert_eq!(one.after_adding_source(), 130);
+        assert_eq!(one.after_adding_source(), 160);
     }
 }

@@ -97,7 +97,7 @@ fn band_color(band: LoadBand) -> Color {
 fn load_card(load: &BluetoothLoad, p: &Pal) -> El {
     const BAR_W: f32 = 28.0;
     const BAR_H: f32 = 120.0;
-    const MAX_SCALE: f32 = 140.0;
+    const MAX_SCALE: f32 = 100.0;
 
     let accent = band_color(load.band);
     let overloaded = load.band == LoadBand::Overloaded;
