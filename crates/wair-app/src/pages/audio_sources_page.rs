@@ -1,17 +1,26 @@
 //! The Audio transfer page: lists paired Bluetooth audio sources (iPhone, Android phones, iPad,
-//! etc.) and lets the user open multiple `AudioPlaybackConnection` links at once so Windows mixes
-//! their audio with local sound and plays it to AirPods.
+//! etc.) and lets the user open `AudioPlaybackConnection` links while visualizing single-adapter
+//! Bluetooth airtime load with a vertical stacked meter.
 
-use rune::{Align, El, TextStyle, col, row, text};
+use rune::{Align, Color, El, TextStyle, col, el, row, text};
+use wair_audio::pipeline::MicStatus;
 
-use crate::backend::{AudioSourceItem, AudioSourceStatus, AudioSourcesView};
-use crate::i18n::t;
+use crate::backend::{
+    AudioSourceItem, AudioSourceStatus, BluetoothLoad, Conn, LOAD_CAPACITY, LoadBand, LoadKind, Snapshot,
+};
+use crate::i18n::{t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
 use crate::{State, command};
 
 use super::{group, launch, texts};
 
-pub fn audio_sources(view: &AudioSourcesView, p: &Pal) -> Vec<El> {
+pub fn audio_sources(snap: &Snapshot, p: &Pal) -> Vec<El> {
+    let view = &snap.audio_sources;
+    let airpods_connected = snap.pairs.iter().any(|d| d.conn == Conn::Connected);
+    let mic_active = matches!(snap.mic.status, MicStatus::Live | MicStatus::Starting)
+        || snap.pairs.iter().any(|d| d.conn == Conn::Connected && d.low_latency_mic);
+    let load = BluetoothLoad::estimate(airpods_connected, mic_active, &view.devices);
+
     let mut out = vec![
         text(t("sources.note"))
             .key("sources-note")
@@ -19,6 +28,7 @@ pub fn audio_sources(view: &AudioSourcesView, p: &Pal) -> Vec<El> {
             .color(ui::ink().alpha(0.6))
             .wrap()
             .px(6.0),
+        load_card(&load, p),
     ];
 
     let any_open = view.devices.iter().any(|d| d.status == AudioSourceStatus::Connected);
@@ -60,12 +70,119 @@ pub fn audio_sources(view: &AudioSourcesView, p: &Pal) -> Vec<El> {
         return out;
     }
 
-    let rows: Vec<El> = view.devices.iter().map(source_row).collect();
+    let rows: Vec<El> = view.devices.iter().map(|item| source_row(item, &load)).collect();
     out.extend(group("sources-list", Some("sources.devices"), rows, p));
     out
 }
 
-fn source_row(item: &AudioSourceItem) -> El {
+fn segment_color(kind: LoadKind, overloaded: bool) -> Color {
+    match kind {
+        LoadKind::Output => blue(),
+        LoadKind::Mic => ui::amber(),
+        LoadKind::Source => {
+            if overloaded { ui::red() } else { ui::green() }
+        }
+        LoadKind::Peripherals => ui::ink().alpha(0.32),
+    }
+}
+
+fn band_color(band: LoadBand) -> Color {
+    match band {
+        LoadBand::Ok => ui::green(),
+        LoadBand::High => ui::amber(),
+        LoadBand::Overloaded => ui::red(),
+    }
+}
+
+fn load_card(load: &BluetoothLoad, p: &Pal) -> El {
+    const BAR_W: f32 = 28.0;
+    const BAR_H: f32 = 120.0;
+    const MAX_SCALE: f32 = 140.0;
+
+    let accent = band_color(load.band);
+    let overloaded = load.band == LoadBand::Overloaded;
+    let badge_text = match load.band {
+        LoadBand::Ok => t("sources.loadOk"),
+        LoadBand::High => t("sources.loadHigh"),
+        LoadBand::Overloaded => t("sources.loadOver"),
+    };
+    let advice = match load.band {
+        LoadBand::Ok => t("sources.adviceOk"),
+        LoadBand::High => t("sources.adviceHigh"),
+        LoadBand::Overloaded => t("sources.adviceOver"),
+    };
+
+    // Vertical stacked segments from top (empty headroom) down to bottom (active load).
+    let clamped_total = (load.total as f32).min(MAX_SCALE);
+    let empty_h = ((MAX_SCALE - clamped_total) / MAX_SCALE * BAR_H).max(0.0);
+    let mut bar = col()
+        .key("sources-load-bar")
+        .size(BAR_W, BAR_H)
+        .padding(3.0)
+        .gap(2.0)
+        .radius(9.0)
+        .continuous_corners()
+        .fill(ui::ink().alpha(0.08));
+    if empty_h > 0.5 {
+        bar = bar.child(el().w_full().h(empty_h));
+    }
+    // Render segments bottom-to-top so AirPods output sits at the base and sources stack on top.
+    for (idx, seg) in load.segments.iter().enumerate().rev() {
+        let seg_h = (seg.units as f32 / MAX_SCALE * (BAR_H - 12.0)).max(3.0);
+        let fill = segment_color(seg.kind, overloaded);
+        let piece = el().key(format!("load-seg-{idx}")).w_full().h(seg_h).radius(4.0).fill(fill);
+        bar = bar.child(piece);
+    }
+
+    let meter = col()
+        .key("sources-load-meter")
+        .items_center()
+        .gap(5.0)
+        .child(label(&format!("{}%", load.total), 12.0, 700.0, accent))
+        .child(bar)
+        .child(label(&format!("{LOAD_CAPACITY}%"), 10.0, 500.0, p.label2));
+
+    let mut legend = col().key("sources-load-legend").grow(1.0).min_w(0.0).gap(6.0);
+    legend = legend.child(
+        row().w_full().gap(8.0).center_y()
+            .child(label(&t("sources.loadTitle"), 15.0, 650.0, ui::ink().alpha(0.92)))
+            .child(
+                row().h(20.0).px(8.0).center().radius(10.0).fill(accent.alpha(0.16))
+                    .child(label(&badge_text, 11.0, 650.0, accent)),
+            ),
+    );
+    for (idx, seg) in load.segments.iter().enumerate() {
+        let name = match seg.kind {
+            LoadKind::Output => t("sources.segOutput"),
+            LoadKind::Mic => t("sources.segMic"),
+            LoadKind::Source => tf("sources.segSource", &[("name", &seg.label)]),
+            LoadKind::Peripherals => t("sources.segPeripherals"),
+        };
+        legend = legend.child(
+            row().key(format!("load-row-{idx}")).w_full().gap(6.0).center_y()
+                .child(el().size(7.0, 7.0).radius(3.5).fill(segment_color(seg.kind, overloaded)))
+                .child(text(name).font(TextStyle::new(12.0, 500.0)).color(ui::ink().alpha(0.78)).grow(1.0).min_w(0.0).wrap())
+                .child(label(&format!("+{}%", seg.units), 12.0, 600.0, p.label2)),
+        );
+    }
+    legend = legend.child(
+        text(advice)
+            .font(TextStyle::new(12.0, 500.0))
+            .color(if overloaded { ui::red() } else { ui::ink().alpha(0.58) })
+            .wrap()
+            .pt(2.0),
+    );
+
+    surface(
+        row().key("sources-load-card").w_full().padding(14.0).gap(14.0).center_y()
+            .child(meter)
+            .child(legend),
+        14.0,
+        p,
+    )
+}
+
+fn source_row(item: &AudioSourceItem, load: &BluetoothLoad) -> El {
     let status_key = match item.status {
         AudioSourceStatus::Disconnected => "sources.statusDisconnected",
         AudioSourceStatus::Connecting => "sources.statusConnecting",
@@ -79,6 +196,14 @@ fn source_row(item: &AudioSourceItem) -> El {
     let action_key = if on { "sources.disconnect" } else if busy { "sources.statusConnecting" } else { "sources.connect" };
     let id = item.id.clone();
 
+    let mut desc = t(status_key);
+    if !on && !busy {
+        let projected = load.after_adding_source();
+        if projected > LOAD_CAPACITY {
+            desc = format!("{desc} · {}", tf("sources.wouldOverload", &[("pct", &projected.to_string())]));
+        }
+    }
+
     row()
         .key(format!("source-{}", item.id))
         .w_full()
@@ -87,7 +212,7 @@ fn source_row(item: &AudioSourceItem) -> El {
         .py(10.0)
         .gap(12.0)
         .center_y()
-        .child(texts(&item.name, Some(&t(status_key))))
+        .child(texts(&item.name, Some(&desc)))
         .child(pill_button(&format!("source-btn-{}", item.id), &t(action_key), !busy, move |_: &mut State| {
             let id = id.clone();
             if on {
@@ -102,7 +227,7 @@ fn pill_button(key: &str, text_label: &str, enabled: bool, on_press: impl Fn(&mu
     row()
         .key(key.to_string())
         .h(30.0)
-        .px(12.0)
+        .px(10.0)
         .center()
         .radius(15.0)
         .continuous_corners()
@@ -112,5 +237,5 @@ fn pill_button(key: &str, text_label: &str, enabled: bool, on_press: impl Fn(&mu
         .role("button")
         .label(text_label)
         .on_press(on_press)
-        .child(label(text_label, 13.0, 600.0, blue()).max_lines(1))
+        .child(label(text_label, 12.5, 600.0, blue()).max_lines(1))
 }

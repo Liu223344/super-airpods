@@ -35,7 +35,7 @@ use crate::audio::{Media, MicLoading};
 use crate::case_popup::CasePopup;
 
 mod audio_sources;
-pub use audio_sources::{AudioSourceItem, AudioSourceStatus, AudioSourcesView};
+pub use audio_sources::{AudioSourceItem, AudioSourceStatus, AudioSourcesView, BluetoothLoad, LOAD_CAPACITY, LoadBand, LoadKind};
 mod playback;
 pub use playback::Playback;
 

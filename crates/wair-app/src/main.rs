@@ -549,7 +549,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Language, ..) => content = content.children(pages::language(&s.snap.prefs, &p)),
         (Page::Legal, ..) => content = content.children(pages::legal(&p)),
         (Page::Mixer, ..) => content = content.children(pages::mixer(&s.snap.mixer, &p)),
-        (Page::AudioSources, ..) => content = content.children(pages::audio_sources(&s.snap.audio_sources, &p)),
+        (Page::AudioSources, ..) => content = content.children(pages::audio_sources(&s.snap, &p)),
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
         (Page::Enhancement, ..) => content = content.children(pages::enhancement(&s.snap.mic, &p)),
         (_, Some(d), _) => {
