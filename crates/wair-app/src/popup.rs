@@ -618,7 +618,11 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
             s.pending = None;
         }
         s.control_blocked = blocked;
-        s.linked = pairs.iter().filter(|p| p.link_up).map(|p| p.address).collect();
+        // A Windows link being rejected is going away. Connect must wait for it
+        // and page again, not just retry control on a disappearing link.
+        s.linked = pairs.iter()
+            .filter(|p| p.link_up && !matches!(p.conn, backend::Conn::NotConnected | backend::Conn::Elsewhere))
+            .map(|p| p.address).collect();
         s.target = target.cloned();
         s.attached = attached;
         s.controls = controls;
@@ -703,7 +707,14 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
                 case: bat_of(b.case),
                 headphone: bat_of(b.headphone),
             };
-            (vec![d], if auto { View::CaseOpen } else { View::Batteries }, *presentation)
+            let view = if current != Some(adv.address) {
+                View::Offer
+            } else if auto {
+                View::CaseOpen
+            } else {
+                View::Batteries
+            };
+            (vec![d], view, *presentation)
         } else {
             hide_live_card(s, tx);
             return;
@@ -1074,7 +1085,7 @@ fn device(s: &PopupState, p: &Pal) -> El {
     };
     let mut head = col().key("head").w_full().gap(3.0).px(6.0).items_center()
         .child(text(d.name.clone()).font(TextStyle::new(24.0, 760.0)).color(p.ink.alpha(0.96)).align(Align::Center).wrap());
-    if s.quick || s.motion.tray_exit {
+    if s.quick || s.motion.tray_exit || (s.view == View::Batteries && s.attached.as_ref().is_some_and(|a| a.address == d.address)) {
         let address = d.address;
         head = head.child(row().key("disconnect").h(30.0).px(16.0).radius(15.0).center()
             .fill(ui::green().alpha(0.14)).hover(ui::green().alpha(0.22))
@@ -1392,6 +1403,29 @@ mod tests {
         assert!(!s.motion.opening);
         assert!(s.shown.is_empty());
         assert!(!show_controls(&s, address));
+    }
+
+    #[test]
+    fn rejecting_windows_link_keeps_full_connect_action() {
+        let mut snap = crate::demo_state().snap;
+        snap.attached = None;
+        snap.live = None;
+        let pair = &mut snap.pairs[0];
+        pair.link_up = true;
+        pair.conn = backend::Conn::NotConnected;
+        let address = pair.address;
+        snap.case = Some((wair_core::nearby::CaseAdvertisement {
+            address, name: pair.name.clone(), model: pair.model,
+            batteries: Default::default(), lid_open: true, bud_in_case: true,
+        }, 1));
+        let mut s = PopupState::default();
+        let mut tx = Tx::default();
+        live_update(&snap)(&mut s, &mut tx);
+        assert_eq!(s.view, View::Offer);
+        assert!(!s.linked.contains(&address));
+        snap.pairs[0].conn = backend::Conn::AttachFailed;
+        live_update(&snap)(&mut s, &mut tx);
+        assert!(s.linked.contains(&address));
     }
 
     #[test]

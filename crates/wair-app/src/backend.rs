@@ -737,7 +737,7 @@ impl Core {
                     Conn::NotConnected
                 } else if service.native() || service.starting() {
                     if d.link_up { Conn::AttachFailed } else { Conn::NotConnected }
-                } else if d.attached {
+                } else if attached == Some(d.address) && d.link_up {
                     Conn::Connected
                 } else if rt.is_connecting(d.address) || offer_connecting {
                     Conn::Connecting
@@ -779,7 +779,10 @@ impl Core {
                 }
             })
             .collect();
-        let attached = if limited { pairs.iter().find(|p| p.conn == Conn::Connected).map(|p| p.address) } else { attached };
+        let attached = if limited { pairs.iter().find(|p| p.conn == Conn::Connected).map(|p| p.address) } else {
+            // devices() can still expose the closed session during a reattach.
+            attached.filter(|a| pairs.iter().any(|p| p.address == *a && p.conn == Conn::Connected))
+        };
         // The mixer and the keep-alive follow limited mode's pair, which no attach announces.
         let linked = attached.filter(|_| limited);
         let moved = std::mem::replace(&mut *lock(&self.linked), linked) != linked;
@@ -789,7 +792,7 @@ impl Core {
         let live = if limited {
             attached.and_then(|a| pairs.iter().find(|p| p.address == a)).map(|p| self.limited_live(&rt, p.address, p.model))
         } else {
-            session.map(|s| {
+            session.filter(|s| attached == Some(s.address())).map(|s| {
                 let st = s.state();
                 live_from_state(&st, &self.spatial)
             })
@@ -1294,7 +1297,7 @@ impl Core {
         core.spawn("connect-on-open", move |core, rt| {
             let here = rt.manager.session().is_some_and(|s| s.address() == address);
             let up = rt.manager.devices().iter().any(|d| d.address == address && d.link_up);
-            if here || up {
+            if here || up || core.profile.lock().settings.ui.connect_on_case_open != Some(true) {
                 return;
             }
             log::info!("connect {}: the case opened (connect on case open)", wair_core::mac::format(address));

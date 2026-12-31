@@ -65,6 +65,7 @@ pub enum Connected {
 #[derive(Default)]
 struct ManualLid {
     open: Option<Instant>,
+    last_lid: Option<Instant>,
     consumed: bool,
     linked: bool,
     unsolicited: Option<Instant>,
@@ -72,8 +73,8 @@ struct ManualLid {
 
 enum Signal { Link(bool), Lid(bool) }
 
-// Missing preference means leave Windows in control, not enforce manual-only links.
-fn manual_only(preference: Option<bool>) -> bool { preference == Some(false) }
+// Match the switch on fresh and migrated profiles: only explicit opt-in allows lid connections.
+fn manual_only(preference: Option<bool>) -> bool { preference != Some(true) }
 
 impl ManualLid {
     fn observe(&mut self, signal: Signal, now: Instant, requested: bool) -> bool {
@@ -87,7 +88,16 @@ impl ManualLid {
                 if !self.linked && !requested { self.unsolicited = Some(now); }
                 self.linked = true;
             }
-            Signal::Lid(true) => { self.open.get_or_insert(now); }
+            Signal::Lid(true) => {
+                // Closed cases can stop advertising before a close notification arrives.
+                // Rearm after absence, never on a duplicate advertisement.
+                if self.last_lid.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(45)) {
+                    self.open = None;
+                    self.consumed = false;
+                }
+                self.last_lid = Some(now);
+                self.open.get_or_insert(now);
+            }
             Signal::Lid(false) => { self.open = None; self.consumed = false; }
         }
         if requested { self.unsolicited = None; }
@@ -633,8 +643,8 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn windows_links_are_left_alone_by_default() {
-        assert!(!manual_only(None));
+    fn only_explicit_opt_in_allows_case_connections() {
+        assert!(manual_only(None));
         assert!(!manual_only(Some(true)));
         assert!(manual_only(Some(false)));
     }
@@ -648,6 +658,28 @@ mod tests {
             assert!(guard.observe(second, now + Duration::from_millis(300), false));
             assert!(!guard.observe(Signal::Lid(true), now + Duration::from_secs(1), false));
         }
+    }
+
+    #[test]
+    fn repeated_openings_without_close_adverts_are_rearmed() {
+        let mut guard = ManualLid::default();
+        let start = Instant::now();
+        for i in 0..1000 {
+            let now = start + Duration::from_secs(i * 60);
+            assert!(!guard.observe(Signal::Lid(true), now, false));
+            assert!(guard.observe(Signal::Link(true), now, false));
+            assert!(!guard.observe(Signal::Link(false), now, false));
+        }
+    }
+
+    #[test]
+    fn repeated_adverts_do_not_reset_an_existing_connection() {
+        let mut guard = ManualLid::default();
+        let now = Instant::now();
+        for i in 0..120 {
+            assert!(!guard.observe(Signal::Lid(true), now + Duration::from_secs(i), false));
+        }
+        assert!(!guard.observe(Signal::Link(true), now + Duration::from_secs(120), false));
     }
 
     #[test]
