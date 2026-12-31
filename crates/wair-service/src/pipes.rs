@@ -419,18 +419,29 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
         }
     };
     // Pipe closed by either side, or a message too long: the channel closes.
-    while let Ok(Ok(m)) = next.recv() {
-        if m.is_empty() {
-            break;
-        }
-        match aap::ToService::decode(&m) {
-            Ok(aap::ToService::Packet(p)) => {
-                if !host.send(&channel, p) {
+    loop {
+        match next.recv() {
+            Ok(Ok(m)) if !m.is_empty() => match aap::ToService::decode(&m) {
+                Ok(aap::ToService::Packet(p)) => {
+                    if !host.send(&channel, p) {
+                        break;
+                    }
+                }
+                Ok(_) => host.on_voice_message(&channel, &m),
+                Err(_) => {
+                    log::warn!(target: "aap", "malformed message from app; closing channel");
                     break;
                 }
+            },
+            Ok(Ok(_)) => break,
+            Ok(Err(e)) => {
+                log::info!(target: "aap", "app pipe disconnected unexpectedly ({e}); closing channel gracefully");
+                break;
             }
-            Ok(_) => host.on_voice_message(&channel, &m),
-            Err(_) => break,
+            Err(_) => {
+                log::info!(target: "aap", "app pipe reader ended; closing channel gracefully");
+                break;
+            }
         }
     }
     drop(next);
