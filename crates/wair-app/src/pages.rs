@@ -381,6 +381,7 @@ pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
 /// Heart rate (AirPods Pro 3): the switch, then the reading (or the wait for one) and the note.
 fn heart_rate_rows(live: &Live, preference: wair_core::device::HeartEar) -> Vec<El> {
     use wair_core::device::HeartEar::{Auto, Left, Right};
+    use wair_core::device::HeartRateStatus::{Paused, NoReading};
     const EARS: [wair_core::device::HeartEar; 3] = [Auto, Left, Right];
     if !live.caps.has(Capabilities::HEART_RATE) {
         return Vec::new();
@@ -399,7 +400,7 @@ fn heart_rate_rows(live: &Live, preference: wair_core::device::HeartEar) -> Vec<
                 .role("text").label(tf("hr.a11y", &[("bpm", &bpm.to_string())]))
                 .child(label(&bpm.to_string(), 28.0, 650.0, ui::ink()))
                 .child(label(&t("hr.unit"), 13.0, 600.0, ui::ink().alpha(0.6)).pb(5.0)),
-            None => label(&t(if live.heart_paused { "hr.paused" } else { "hr.waiting" }), 14.0, 500.0, ui::ink().alpha(0.6)),
+            None => label(&t(match live.heart_status { Paused => "hr.paused", NoReading => "hr.backoff", _ => "hr.waiting" }), 14.0, 500.0, ui::ink().alpha(0.6)),
         };
         let heart = icon(&ui::HEART, 18.0).color(Color::srgb_u8(0xFF, 0x37, 0x5F));
         rows.push(col().key("heart-rate-reading").w_full().px(16.0).pt(2.0).pb(12.0).gap(8.0)
@@ -408,7 +409,8 @@ fn heart_rate_rows(live: &Live, preference: wair_core::device::HeartEar) -> Vec<
                 (Some(_), Some(Left)) => "hr.fromLeft",
                 (Some(_), Some(Right)) => "hr.fromRight",
                 (Some(_), _) => "hr.unconfirmed",
-                _ if live.heart_paused => "hr.resume",
+                _ if live.heart_status == Paused => "hr.resume",
+                _ if live.heart_status == NoReading => "hr.retryHint",
                 _ => "hr.awaitingSource",
             }), 12.5, 550.0, ui::ink().alpha(0.7)).wrap())
             .child(label(&t("hr.note"), 12.0, 500.0, ui::ink().alpha(0.5)).wrap()));

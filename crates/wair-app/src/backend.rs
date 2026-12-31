@@ -171,7 +171,7 @@ pub struct Live {
     pub heart_rate: Option<u8>,
     /// Heart rate is switched on (starting, streaming or waiting for a reading).
     pub heart_rate_on: bool,
-    pub heart_paused: bool,
+    pub heart_status: wair_core::device::HeartRateStatus,
     pub heart_suggestion: Option<wair_core::device::HeartEar>,
     pub heart_inferred: Option<wair_core::device::HeartEar>,
     pub ear_detection: Option<bool>,
@@ -528,7 +528,9 @@ impl Core {
             AppEvent::OutputChanged => self.output_changed(),
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
                 if let Event::Packet(frame) = &e { crate::battery_log::packet(a, frame); }
-                if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame) {
+                if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame, || {
+                    self.session().is_some_and(|s| s.address() == a && s.state().accepts_heart_sample())
+                }) {
                     crate::heart_overlay::sample(a, bpm);
                 }
                 if let Some(m) = self.media() {
@@ -832,7 +834,7 @@ impl Core {
                     left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
                     right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
                     heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
-                    heart_paused: st.heart_rate == wair_core::device::HeartRateStatus::Paused,
+                    heart_status: st.heart_rate,
                     heart_suggestion: st.heart_suggestion,
                     heart_inferred: st.heart_inferred,
                     heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
@@ -1327,9 +1329,13 @@ impl Core {
     fn heart_overlay_auto_start(&self, address: u64) {
         let on = self.profile.lock().settings.heart_overlay.as_ref().is_some_and(|h| h.enabled && h.auto_start);
         let Some(core) = get().cloned().filter(|_| on) else { return };
-        core.spawn("heart-auto-start", move |_, rt| {
-            thread::sleep(Duration::from_secs(2));
+        core.spawn("heart-auto-start", move |core, rt| {
             let Some(session) = rt.manager.session().filter(|s| s.address() == address) else { return };
+            thread::sleep(Duration::from_secs(2));
+            if !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, &session))
+                || !core.profile.lock().settings.heart_overlay.as_ref().is_some_and(|h| h.enabled && h.auto_start) {
+                return;
+            }
             let idle = {
                 let st = session.state();
                 st.heart_rate_supported() && st.heart_rate == wair_core::device::HeartRateStatus::Off

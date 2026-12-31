@@ -393,6 +393,8 @@
     "hr.fromLeft": "推测来源 · 左耳（仅左耳佩戴）",
     "hr.fromRight": "推测来源 · 右耳（仅右耳佩戴）",
     "hr.unconfirmed": "测量来源 · 无法确认左右耳",
+    "hr.backoff": "暂未读到心率",
+    "hr.retryHint": "已暂停请求以节省电量。稍后自动重试，重新佩戴可提前重试。",
     "hr.paused": "已暂停测量",
     "hr.resume": "戴上任意一只耳机后自动恢复",
     "hr.awaitingSource": "测量来源 · 等待读数",

@@ -393,6 +393,8 @@
     "hr.fromLeft": "Likely left · Only the left earbud is worn",
     "hr.fromRight": "Likely right · Only the right earbud is worn",
     "hr.unconfirmed": "Source · Ear not confirmed",
+    "hr.backoff": "No reading yet",
+    "hr.retryHint": "Paused to save power. Retrying automatically. Reinsert an earbud to retry sooner.",
     "hr.paused": "Measurement paused",
     "hr.resume": "Put either earbud back in to resume.",
     "hr.awaitingSource": "Source · Waiting for a reading",

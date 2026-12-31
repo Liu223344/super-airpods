@@ -351,6 +351,12 @@ impl DeviceState {
         out(self.primary_ear) && out(self.secondary_ear)
     }
 
+    /// Only a running acquisition may feed history or the overlay. A late packet
+    /// can arrive after a stop request or while the pair is out of the ears.
+    pub fn accepts_heart_sample(&self) -> bool {
+        matches!(self.heart_rate, HeartRateStatus::Starting | HeartRateStatus::Streaming) && !self.neither_worn()
+    }
+
     pub fn single_worn_ear(&self) -> Option<HeartEar> {
         use EarStatus::{InEar, OutOfEar, InCase, Disconnected};
         match (self.left_ear()?, self.right_ear()?) {

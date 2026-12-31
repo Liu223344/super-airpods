@@ -236,6 +236,7 @@ fn heart_guidance_requires_fresh_wear_and_switches_only_above_ten_points() {
     apply(&packet(6, &[0, 1]), &mut s, 0);
     assert_eq!(s.heart_suggestion, Some(Left));
     assert_eq!(s.heart_inferred, None);
+    s.heart_rate = HeartRateStatus::Starting;
     apply(&heart_rate_frame(72, 0x90, 1), &mut s, 0);
     assert_eq!(s.heart_inferred, Some(Left));
     apply(&packet(6, &[2, 0]), &mut s, 0);

@@ -659,7 +659,7 @@ fn demo_state() -> State {
             heart_rate: Some(72),
             heart_rate_on: true,
             heart_suggestion: Some(wair_core::device::HeartEar::Right),
-            heart_paused: false,
+            heart_status: wair_core::device::HeartRateStatus::Streaming,
             heart_inferred: None,
             ear_detection: Some(true),
             conversation_awareness: Some(true),

@@ -291,7 +291,7 @@ impl Session {
     /// Closes the channel, waits for every thread, and lets queued saves finish.
     pub fn close(&self) -> SessionEnd {
         log::info!("close session {}", crate::mac::format(self.inner.address));
-        self.inner.shutdown();
+        self.inner.close_transport();
         let end = self.wait();
         if let Some(run) = lock(&self.inner.heart_rate).take() {
             self.inner.signal(|_| run.stop.store(true, Ordering::SeqCst));
@@ -449,9 +449,31 @@ impl Inner {
 
     fn is_closed(&self) -> bool { lock(&self.signals).closed }
 
-    fn shutdown(&self) {
-        lock(&self.signals).closed = true;
+    fn mark_closed(&self) -> bool {
+        let first = !std::mem::replace(&mut lock(&self.signals).closed, true);
         self.wake.notify_all();
+        first
+    }
+
+    fn shutdown(&self) {
+        self.mark_closed();
+        self.transport.cancel();
+    }
+
+    /// A healthy channel may outlive the app's measurement worker. Block new
+    /// writes first, then best-effort stop both services without changing the
+    /// saved switch. Never wait behind an outstanding transport write.
+    fn close_transport(&self) {
+        if self.mark_closed()
+            && let Ok(_gate) = self.write_gate.try_lock()
+            && self.state.try_lock().is_ok_and(|st| matches!(st.heart_rate,
+                HeartRateStatus::Starting | HeartRateStatus::Streaming | HeartRateStatus::Failed))
+        {
+            for service in [aap::HEART_RATE_SERVICE, aap::HEART_RATE_LEGACY_SERVICE] {
+                let packet = aap::heart_rate_stream(self.next_sequence(), service, 0);
+                if self.transport.write(&packet, Duration::from_millis(100)).is_err() { break; }
+            }
+        }
         self.transport.cancel();
     }
 
@@ -912,6 +934,10 @@ impl Inner {
         if on && lock(&self.signals).closed {
             return Ok(false);
         }
+        // Session restore and the overlay may both request the same stream.
+        if on && run.as_ref().is_some_and(|r| !r.handle.is_finished()) {
+            return Ok(true);
+        }
         if let Some(previous) = run.take() {
             // Under the signals lock, so a waiting start cannot miss it.
             self.signal(|_| previous.stop.store(true, Ordering::SeqCst));
@@ -966,7 +992,13 @@ impl Inner {
                 backoff = HEART_RATE_BACKOFF_MS;
                 self.set_heart_rate_status(HeartRateStatus::Starting, true);
             }
-            if !self.start_heart_rate_stream(stop)? {
+            // Keep the initial acquisition budget. Once it is exhausted, try only
+            // once per backoff interval, until wear changes or a reading arrives.
+            let attempts = if backoff == HEART_RATE_BACKOFF_MS { HEART_RATE_ATTEMPTS } else { 1 };
+            if lock(&self.state).heart_rate == HeartRateStatus::NoReading {
+                self.set_heart_rate_status(HeartRateStatus::Starting, true);
+            }
+            if !self.start_heart_rate_stream(stop, attempts)? {
                 return Ok(());
             }
             if stopped() {
@@ -991,23 +1023,23 @@ impl Inner {
                 self.set_heart_rate_status(HeartRateStatus::Starting, true);
                 continue;
             }
-            // No reading after every attempt (often: no bud in an ear). Try again later.
+            // Do not leave the sensor running throughout a long retry delay.
             let ears = lock(&self.signals).ear_changes;
-            self.wait_for(self.timings.ms(backoff), |s| s.ear_changes != ears || s.neither_worn || stopped())?;
-            if stopped() {
-                return Ok(());
-            }
-            backoff = (backoff * 2).min(HEART_RATE_BACKOFF_MAX_MS);
+            if !self.stop_heart_stream() { log::warn!("heart rate: idle stop request failed"); }
+            let woke = self.wait_for(self.timings.ms(backoff), |s| {
+                s.ear_changes != ears || s.neither_worn || stopped()
+            })?;
+            if stopped() { return Ok(()); }
+            backoff = if woke { HEART_RATE_BACKOFF_MS } else { (backoff * 2).min(HEART_RATE_BACKOFF_MAX_MS) };
         }
     }
 
-    /// Up to [`HEART_RATE_ATTEMPTS`] starts, each waiting for a first reading. False when stopped
-    /// or a start packet was not written; the status is then NoReading, Failed or Streaming.
-    fn start_heart_rate_stream(self: &Arc<Self>, stop: &AtomicBool) -> Result<bool, Closed> {
-        for _ in 0..HEART_RATE_ATTEMPTS {
+    /// Return to the outer worker on removal, including during the start handshake.
+    fn start_heart_rate_stream(self: &Arc<Self>, stop: &AtomicBool, attempts: usize) -> Result<bool, Closed> {
+        for _ in 0..attempts {
             let before = lock(&self.signals).heart_rate_readings;
             match self.send_heart_rate_start(stop)? {
-                None => return Ok(false),
+                None => return Ok(!stop.load(Ordering::SeqCst)),
                 Some(false) => {
                     self.set_heart_rate_status(HeartRateStatus::Failed, false);
                     return Ok(false);
@@ -1021,11 +1053,15 @@ impl Inner {
                 return Ok(true);
             }
         }
-        self.set_heart_rate_status(HeartRateStatus::NoReading, false);
+        self.update(|st| {
+            if st.heart_rate == HeartRateStatus::Streaming { return Change::NONE; }
+            st.heart_rate = HeartRateStatus::NoReading;
+            Change::HEART_RATE
+        });
         Ok(true)
     }
 
-    /// Init packets 180/220 ms apart, power-on, 120 ms, stream 0x54, 120 ms, stream 0x13. `None` when stopped.
+    /// Init packets 180/220 ms apart, power-on, 120 ms, stream 0x54, 120 ms, stream 0x13. `None` when interrupted.
     fn send_heart_rate_start(self: &Arc<Self>, stop: &AtomicBool) -> Result<Option<bool>, Closed> {
         let steps: [(&[u8], u64); 5] = [
             (&aap::HEART_RATE_CONNECT_SERVICE_0, 180),
@@ -1034,7 +1070,8 @@ impl Inner {
             (&aap::HEART_RATE_CAPABILITIES_SERVICE_4, 220),
             (&aap::HEART_RATE_POWER_ON, 120),
         ];
-        let pause = |ms| -> Result<bool, Closed> { self.wait_for(self.timings.ms(ms), |_| stop.load(Ordering::SeqCst)) };
+        let pause = |ms| self.wait_for(self.timings.ms(ms), |s| s.neither_worn || stop.load(Ordering::SeqCst));
+        if pause(0)? { return Ok(None); }
         for (packet, gap) in steps {
             if !self.write(packet) {
                 return Ok(Some(false));
