@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::cell::RefCell;
 
 use rune::{
-    Align, Cx, DisplayTarget, OverlayPlacement, El, Image, ImageCache, ImageLimits, OverlayHandle, Shadow, SurfaceFit, SystemMaterial,
+    Align, Cx, Drag, Phase, DisplayTarget, OverlayPlacement, El, Image, ImageCache, ImageLimits, OverlayHandle, Shadow, SurfaceFit, SystemMaterial,
     Tx, Waker, col, el, icon, row, text, TextStyle,
 };
 
@@ -283,6 +283,7 @@ pub struct PopupState {
     refresh: Option<Instant>,
     outside: OutsideClick,
     dragging: bool,
+    adaptive_drag: Option<AdaptiveDrag>,
     pub view: View,
     pub devices: Vec<Device>,
     pub active: usize,
@@ -322,6 +323,7 @@ impl Default for PopupState {
             refresh: None,
             outside: OutsideClick::default(),
             dragging: false,
+            adaptive_drag: None,
             view: View::CaseOpen,
             devices: Vec::new(),
             active: 0,
@@ -368,6 +370,7 @@ fn apply(s: &mut PopupState, demo: Demo) {
     s.auto_pending_until = None;
     s.quick = false;
     s.dragging = false;
+    s.adaptive_drag = None;
     s.preview = true;
     s.live = false;
     s.shown.clear();
@@ -470,6 +473,7 @@ fn tray_click(s: &mut PopupState, tx: &mut Tx, click: Option<(i32, i32)>) {
     s.tick_at = None;
     s.close_at = None;
     s.dragging = false;
+    s.adaptive_drag = None;
     s.outside = OutsideClick { down: pointer::pressed_button().is_some(), ..Default::default() };
     s.volume = s.attached.as_ref().and_then(|_| wair_win::audio::master_volume(None).ok());
     s.refresh = Some(Instant::now() + Duration::from_millis(250));
@@ -554,6 +558,7 @@ fn dismiss(s: &mut PopupState, tx: &mut Tx) {
     s.quick = false;
     if s.view == View::Connecting { s.view = View::Offer; }
     s.dragging = false;
+    s.adaptive_drag = None;
     s.connect_at = None;
     s.close_at = None;
     s.tick_at = None;
@@ -626,8 +631,13 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
         s.target = target.cloned();
         s.attached = attached;
         s.controls = controls;
+        if s.adaptive_drag.is_some_and(|g| !adaptive_available(s, g.address)) {
+            s.adaptive_drag = None;
+            s.dragging = false;
+        }
         if current != old {
             s.dragging = false;
+            s.adaptive_drag = None;
             s.volume = current.and_then(|_| wair_win::audio::master_volume(None).ok());
             s.refresh = Some(Instant::now() + Duration::from_millis(250));
         }
@@ -1144,6 +1154,78 @@ fn needs_wear(d: &Device, live: Option<&backend::Live>) -> bool {
     [d.left, d.right].iter().all(|b| b.is_some_and(|b| b.charging))
 }
 
+/// Relative movement keeps the first frame at the level reported by the pair.
+/// A short click still selects Adaptive via Rune's normal press handler.
+#[derive(Clone, Copy, Debug)]
+struct AdaptiveDrag {
+    address: u64,
+    start: u8,
+    preview: Option<u8>,
+}
+
+impl AdaptiveDrag {
+    fn update(&mut self, dx: f32) {
+        if self.preview.is_none() && dx.abs() <= 4.0 { return; }
+        let delta = dx.signum() * (dx.abs() - 4.0).max(0.0);
+        self.preview = Some((self.start as f32 + delta).round().clamp(0.0, 100.0) as u8);
+    }
+}
+
+fn adaptive_available(s: &PopupState, address: u64) -> bool {
+    let Some(live) = s.controls.as_ref() else { return false };
+    s.live && (s.quick || live_card_up(s)) && show_controls(s, address)
+        && s.devices.get(s.active).is_some_and(|d| d.address == address && !needs_wear(d, Some(live)))
+        && live.caps.has(wair_core::settings::Capabilities::ADAPTIVE)
+}
+
+fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
+    if !adaptive_available(s, address) || d.cancelled() {
+        s.adaptive_drag = None;
+        s.dragging = false;
+        return;
+    }
+    if matches!(d.phase, Phase::Down) {
+        let start = s.controls.as_ref().and_then(|l| l.adaptive_strength).unwrap_or(50);
+        s.adaptive_drag = Some(AdaptiveDrag { address, start, preview: None });
+        s.dragging = true;
+        return;
+    }
+    let Some(gesture) = s.adaptive_drag.as_mut().filter(|g| g.address == address) else { return };
+    gesture.update(d.dx);
+    tx.instant();
+    if !matches!(d.phase, Phase::Up) { return; }
+    let level = gesture.preview;
+    s.adaptive_drag = None;
+    s.dragging = false;
+    let Some(level) = level else { return };
+    let mode = crate::ListeningMode::Adaptive;
+    if let Some(live) = s.controls.as_mut() {
+        live.listening_mode = Some(mode);
+        live.adaptive_strength = Some(level);
+    }
+    crate::command(move |c| c.command("popup adaptive strength", move |session| {
+        if session.address() != address { return true; }
+        let already_adaptive = session.state().listening_mode() == Some(mode);
+        (already_adaptive || session.set_listening_mode(mode))
+            && session.set_adaptive_strength(level).unwrap_or(false)
+    }));
+}
+
+/// The 44-point thumb travels 100 points, one point per setting.
+fn adaptive_track(level: u8, active: bool, p: &Pal) -> El {
+    let x = 2.0 + f32::from(level);
+    let mut track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
+        .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
+    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (119.0, &ui::NC_ANC)] {
+        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
+            .child(icon(symbol, 16.0).color(p.ink.alpha(0.29))));
+    }
+    track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(44.0, 38.0).radius(19.0).center()
+        .fill(if active { rune::Color::WHITE } else { p.card_solid })
+        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
+        .child(icon(&ui::NC_ADAPTIVE, 21.0).color(if active { ui::blue() } else { p.ink.alpha(0.8) })))
+}
+
 fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let address = d.address;
     use wair_core::settings::Capabilities;
@@ -1174,8 +1256,18 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     } else {
         (Vec::new(), None)
     };
-    let width = ART_W / crate::MODES.len() as f32;
+    let track = enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
+    let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
+    let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
+    let selected = if preview.is_some() { Some(crate::ListeningMode::Adaptive) } else { selected };
     let buttons = crate::MODES.into_iter().map(|(mode, key)| {
+        let width = if track {
+            match mode {
+                crate::ListeningMode::Off => 48.0,
+                crate::ListeningMode::Adaptive => 148.0,
+                _ => 52.0,
+            }
+        } else { ART_W / crate::MODES.len() as f32 };
         let supported = enabled.iter().any(|&(m, _)| m == mode);
         let allowed = supported && !locked;
         let on = selected == Some(mode);
@@ -1194,12 +1286,28 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
                 }));
             })
         };
+        let adaptive = mode == crate::ListeningMode::Adaptive && allowed;
+        let button = if adaptive && !simulated {
+            button.on_drag(move |s: &mut PopupState, drag: &mut Drag, tx: &mut Tx| drag_adaptive(s, address, drag, tx))
+        } else { button };
+        if track && mode == crate::ListeningMode::Adaptive {
+            let caption = match level {
+                Some(v) if on => format!("{title}  {v}%"),
+                _ => title,
+            };
+            return button.child(adaptive_track(level.unwrap_or(50), on, p))
+                .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
+        }
         button.child(el().size(42.0, 42.0).radius(21.0).center()
-                .fill(if on { ui::blue().alpha(0.16) } else { p.subtle })
+                .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
-    let modes = row().key("listening").w_full().center().children(buttons);
+    let mut modes = row().key("listening").w(ART_W).center();
+    if track {
+        modes = modes.child(el().key("mode-rail").absolute(48.0, 0.0).size(252.0, 42.0).radius(21.0).fill(p.subtle));
+    }
+    let modes = modes.children(buttons);
     if locked {
         c = c.child(col().key("wear-lock").w_full()
             .child(modes.opacity(0.28))
@@ -1306,6 +1414,12 @@ pub const SCENES: &[Scene] = &[
         s.view = View::Connected;
         s.motion = CardMotion { from: Pose::OPEN, pose: Pose::OPEN, moving: true, tray_exit: true, ..Default::default() };
     }),
+    ("quick-adaptive", |s| {
+        still(s, Demo::Nearby);
+        s.quick = true;
+        s.view = View::Connected;
+        s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(67) });
+    }),
     ("quick", |s| { still(s, Demo::Nearby); s.quick = true; s.view = View::Connected; }),
     ("connected", |s| { still(s, Demo::Nearby); s.view = View::Connected; }),
     ("failed", |s| { still(s, Demo::Fails); s.view = View::Failed; }),
@@ -1316,6 +1430,67 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_drag_preserves_clicks_and_reaches_every_level() {
+        for start in [0u8, 26, 50, 73, 100] {
+            let mut g = AdaptiveDrag { address: 1, start, preview: None };
+            for dx in [0.0, 4.0, -4.0] { g.update(dx); assert_eq!(g.preview, None); }
+            g.update(-200.0);
+            assert_eq!(g.preview, Some(0));
+            for target in 0..=100u8 {
+                let delta = f32::from(target) - f32::from(start);
+                g.update(delta + delta.signum() * 4.0);
+                assert_eq!(g.preview, Some(target));
+            }
+            g.update(200.0);
+            assert_eq!(g.preview, Some(100));
+            g.update(0.0);
+            assert_eq!(g.preview, Some(start));
+        }
+    }
+
+    #[test]
+    fn tray_adaptive_button_click_drag_and_cancel() {
+        fn view(s: &PopupState, _: &mut Cx<PopupState>) -> El {
+            controls(s, &s.devices[0], &ui::pal(true))
+        }
+        let mut live = crate::demo_state().snap.live.unwrap();
+        live.listening_mode = Some(crate::ListeningMode::Transparency);
+        live.buds_in_case = false;
+        live.left_in_ear = Some(true);
+        live.adaptive_strength = Some(50);
+        let s = PopupState {
+            live: true, quick: true, view: View::Connected, devices: vec![pro3()],
+            attached: Some(pro3()), controls: Some(live), ..Default::default()
+        };
+        let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = (187.5, 63.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Adaptive));
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(50));
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 41.0, y);
+        rt.frame(0.04);
+        assert_eq!(rt.state.adaptive_drag.unwrap().preview, Some(13));
+        rt.pointer_move(x + 36.0, y);
+        rt.frame(0.06);
+        assert_eq!(rt.state.adaptive_drag.unwrap().preview, Some(82));
+        rt.pointer_up(x + 36.0, y);
+        rt.frame(0.08);
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+        assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 100.0, y);
+        rt.frame(0.10);
+        rt.cancel_pointer();
+        rt.frame(0.12);
+        assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+    }
 
     fn pin_probe(button: Option<Button>, at: (i32, i32), elsewhere: bool, tray: Option<[i32; 4]>) {
         PINNED_PROBE.with(|p| *p.borrow_mut() = Some(Probe { button, at: Some(at), elsewhere, tray }));
@@ -1753,6 +1928,7 @@ mod tests {
         poll(&mut s, 0.0, &mut tx);
         assert!(s.close_at.is_some());
         s.dragging = false;
+        s.adaptive_drag = None;
         poll(&mut s, 0.0, &mut tx);
         assert!(s.close_at.is_none());
     }
