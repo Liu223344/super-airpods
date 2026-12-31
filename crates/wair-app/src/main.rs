@@ -749,7 +749,12 @@ fn demo_state() -> State {
     };
     if args.iter().any(|a| a == "--demo-transfer") {
         let v = &mut s.snap.audio_sources;
-        v.airplay = backend::AirPlayState::Running;
+        if args.iter().any(|a| a == "--demo-tray-receiver") {
+            v.airplay = backend::AirPlayState::Stopped;
+            v.route.receiver_pids.push(1);
+        } else {
+            v.airplay = backend::AirPlayState::Running;
+        }
         v.route.output = "AirPods Pro".into();
         v.route.percent = Some(35);
         v.route.bonjour = true;
@@ -1169,7 +1174,7 @@ fn main() {
     let startup = std::env::args().any(|a| a == "--startup");
     // One running app: a second launch hands its arguments to this one and ends.
     if !demo && !headless && !rune::single_instance(APP_ID) {
-        log::info!("another wair-pods runs; arguments handed to it");
+        log::info!("another super-airpods instance runs; arguments handed to it");
         return;
     }
     let live = !demo && (!headless || std::env::args().any(|a| a == "--live"));

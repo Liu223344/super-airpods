@@ -48,23 +48,7 @@ fn managed_uxplay_dir() -> Option<PathBuf> {
 }
 
 fn find_uxplay() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let p = dir.join("uxplay").join("uxplay-windows.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Some(dir) = managed_uxplay_dir() {
-        let current = dir.join("2.0.0.1736").join("uxplay-windows.exe");
-        if current.is_file() { return Some(current); }
-        let p = dir.join("uxplay-windows.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    wair_win::audio::receiver_paths().into_iter().find(|path| path.is_file())
 }
 
 pub fn airplay_state() -> AirPlayState {
@@ -304,6 +288,8 @@ pub struct AudioSourceItem {
 pub struct AudioSourcesView {
     pub route: wair_win::audio::Transfer,
     pub gain_failed: bool,
+    pub stopping: bool,
+    pub receiver_failed: bool,
     pub loading: bool,
     pub error: bool,
     pub airplay: AirPlayState,
@@ -482,6 +468,11 @@ impl Core {
     }
 
     pub fn start_airplay(&self) {
+        {
+            let mut view = lock(&self.audio_sources);
+            if view.stopping { return; }
+            view.receiver_failed = false;
+        }
         let Some(path) = find_uxplay() else {
             lock(&self.audio_sources).airplay = AirPlayState::Missing;
             self.mark();
@@ -508,6 +499,7 @@ impl Core {
             }
             Err(e) => {
                 log::warn!("airplay: failed to start {}: {e}", path.display());
+                lock(&self.audio_sources).receiver_failed = true;
                 *slot = None;
                 lock(&self.audio_sources).airplay = AirPlayState::Stopped;
             }
@@ -516,15 +508,52 @@ impl Core {
         self.mark();
     }
 
-    pub fn stop_airplay(&self) {
+    /// Shutdown only closes the child we launched. An explicit Stop also closes
+    /// a previous instance still running from one of our own install paths.
+    pub(super) fn stop_airplay(&self) {
         let mut slot = lock(airplay_slot());
-        if let Some(mut child) = slot.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(child) = slot.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) && !wair_win::audio::stop_receiver(child.id()) {
+                let _ = child.kill();
+            }
+            let _ = child.try_wait();
         }
-        drop(slot);
-        lock(&self.audio_sources).airplay = if find_uxplay().is_some() { AirPlayState::Stopped } else { AirPlayState::Missing };
+        *slot = None;
+    }
+
+    pub fn stop_airplay_manually(self: &Arc<Self>) {
+        {
+            let mut view = lock(&self.audio_sources);
+            if view.stopping { return; }
+            view.stopping = true;
+            view.receiver_failed = false;
+        }
         self.mark();
+        let core = self.clone();
+        if thread::Builder::new().name("airplay-stop".into()).spawn(move || {
+            core.stop_airplay();
+            for pid in wair_win::audio::receivers() {
+                if !wair_win::audio::stop_receiver(pid) {
+                    log::warn!("airplay: cannot stop receiver {pid}");
+                }
+            }
+            let remaining = wair_win::audio::receivers();
+            let mut view = lock(&core.audio_sources);
+            view.stopping = false;
+            view.receiver_failed = !remaining.is_empty();
+            view.route.receiver_pids = remaining;
+            view.route.airplay = false;
+            view.route.airplay_muted = false;
+            drop(view);
+            core.mark();
+            core.probe_transfer(None);
+        }).is_err() {
+            let mut view = lock(&self.audio_sources);
+            view.stopping = false;
+            view.receiver_failed = true;
+            drop(view);
+            self.mark();
+        }
     }
 }
 

@@ -65,7 +65,23 @@ pub struct PhoneLevel {
     pub gain: Option<(i32, i32)>,
 }
 
-pub fn receivers() -> Vec<u32> {
+/// Both bundled receivers and prior downloads may outlive the UI process.
+pub fn receiver_paths() -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        paths.push(dir.join("uxplay").join("uxplay-windows.exe"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = std::path::PathBuf::from(local).join("WPods").join("uxplay");
+        paths.push(dir.join("2.0.0.1736").join("uxplay-windows.exe"));
+        paths.push(dir.join("uxplay-windows.exe"));
+    }
+    paths
+}
+
+fn receiver_processes() -> Vec<(u32, u32, bool)> {
     use windows_sys::Win32::{Foundation::{CloseHandle, INVALID_HANDLE_VALUE}, System::Diagnostics::ToolHelp::*};
     let mut result = Vec::new();
     // SAFETY: a read-only snapshot with an initialized entry and a single close.
@@ -77,14 +93,73 @@ pub fn receivers() -> Vec<u32> {
         let mut ok = Process32FirstW(handle, &mut item);
         while ok != 0 {
             let end = item.szExeFile.iter().position(|c| *c == 0).unwrap_or(item.szExeFile.len());
-            if String::from_utf16_lossy(&item.szExeFile[..end]).eq_ignore_ascii_case("uxplay-windows.exe") {
-                result.push(item.th32ProcessID);
+            let name = String::from_utf16_lossy(&item.szExeFile[..end]);
+            let beacon = name.eq_ignore_ascii_case("uxplay-bluetooth-beacon.exe");
+            if beacon || name.eq_ignore_ascii_case("uxplay-windows.exe") {
+                result.push((item.th32ProcessID, item.th32ParentProcessID, beacon));
             }
             ok = Process32NextW(handle, &mut item);
         }
         CloseHandle(handle);
     }
     result
+}
+
+fn receiver_handle(pid: u32, paths: &[std::path::PathBuf], stop: bool)
+    -> Option<(std::os::windows::io::OwnedHandle, std::path::PathBuf)>
+{
+    use std::os::windows::{ffi::OsStringExt, io::FromRawHandle};
+    use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::*};
+    let current = crate::instance::session()?;
+    let mut session = 0;
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | if stop { PROCESS_TERMINATE | PROCESS_SYNCHRONIZE } else { 0 };
+    // SAFETY: keep this exact process open through path validation and termination.
+    unsafe {
+        let handle = OpenProcess(rights, 0, pid);
+        if handle.is_null() { return None; }
+        let owned = std::os::windows::io::OwnedHandle::from_raw_handle(handle);
+        if ProcessIdToSessionId(pid, &mut session) == 0 || session != current { return None; }
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) == 0 { return None; }
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize]));
+        let expected = paths.iter().find(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))?;
+        Some((owned, expected.clone()))
+    }
+}
+
+pub fn receivers() -> Vec<u32> {
+    let paths = receiver_paths();
+    receiver_processes().into_iter().filter_map(|(pid, _, beacon)| {
+        (!beacon && receiver_handle(pid, &paths, false).is_some()).then_some(pid)
+    }).collect()
+}
+
+fn end_receiver(handle: std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+    // SAFETY: the caller verified this handle's image, session, and access rights.
+    unsafe {
+        let raw = handle.as_raw_handle();
+        WaitForSingleObject(raw, 0) == 0
+            || (TerminateProcess(raw, 0) != 0 && WaitForSingleObject(raw, 1500) == 0)
+    }
+}
+
+pub fn stop_receiver(pid: u32) -> bool {
+    stop_verified_receiver(pid, &receiver_paths())
+}
+
+fn stop_verified_receiver(pid: u32, paths: &[std::path::PathBuf]) -> bool {
+    let Some((process, path)) = receiver_handle(pid, paths, true) else { return false };
+    let helper = [path.with_file_name("uxplay-bluetooth-beacon.exe")];
+    let beacons: Vec<_> = receiver_processes().into_iter()
+        .filter(|(_, parent, beacon)| *beacon && *parent == pid)
+        .filter_map(|(child, _, _)| receiver_handle(child, &helper, true)).collect();
+    if !end_receiver(process) { return false; }
+    let mut ok = true;
+    for (beacon, _) in beacons { ok &= end_receiver(beacon); }
+    ok
 }
 
 fn friendly(device: &IMMDevice) -> Option<String> {
@@ -193,6 +268,32 @@ pub fn set_phone_gain(names: &[String], name: &str, db: i32) -> bool {
     if matches.next().is_some() || !info.bluetooth.iter().any(|n| n.name == name && n.gain.is_some_and(|(_,max)| max >= db)) { return false; }
     // SAFETY: the live, positively identified input is kept until the write returns.
     unsafe { input.SetMasterVolumeLevel(db as f32, ptr::null()).is_ok() }
+}
+
+#[test]
+fn stop_only_a_verified_receiver_and_allow_restart() {
+    // Exercise process lifetime with a private copy of the test runner, never a real receiver.
+    if std::env::var_os("WAIR_TEST_RECEIVER_CHILD").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("wair-receiver-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let exe = dir.join("uxplay-windows.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    for _ in 0..2 {
+        let mut child = std::process::Command::new(&exe)
+            .arg("stop_only_a_verified_receiver_and_allow_restart")
+            .env("WAIR_TEST_RECEIVER_CHILD", "1")
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(!receivers().contains(&child.id()));
+        assert!(!stop_receiver(child.id()));
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(stop_verified_receiver(child.id(), std::slice::from_ref(&exe)));
+        child.wait().unwrap();
+    }
+    std::fs::remove_file(exe).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

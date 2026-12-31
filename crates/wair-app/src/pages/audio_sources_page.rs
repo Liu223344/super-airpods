@@ -30,7 +30,7 @@ pub fn audio_sources(snap: &Snapshot, p: &Pal) -> Vec<El> {
             .child(texts(&route.output, Some(&format!("{}  {level}", t("sources.output")))))
             .child(pill_button("sound-settings", &t("sources.sound"), true, |_| launch("ms-settings:sound"))), 14.0, p));
     }
-    out.push(wifi_card(view.airplay, route, p));
+    out.push(wifi_card(view, p));
 
     let any_open = view.devices.iter().any(|d| d.status == AudioSourceStatus::Connected);
     let any_idle = view.devices.iter().any(|d| !matches!(d.status, AudioSourceStatus::Connected | AudioSourceStatus::Connecting));
@@ -104,7 +104,9 @@ fn badge(name: &str, color: Color) -> El {
         .child(label(name, 11.0, 650.0, color))
 }
 
-fn wifi_card(airplay: AirPlayState, route: &wair_win::audio::Transfer, p: &Pal) -> El {
+fn wifi_card(view: &crate::backend::AudioSourcesView, p: &Pal) -> El {
+    let route = &view.route;
+    let airplay = view.airplay;
     let external = matches!(airplay, AirPlayState::Stopped | AirPlayState::Missing | AirPlayState::DownloadFailed)
         && !route.receiver_pids.is_empty();
     let airplay = if external { AirPlayState::Running } else { airplay };
@@ -126,9 +128,9 @@ fn wifi_card(airplay: AirPlayState, route: &wair_win::audio::Transfer, p: &Pal) 
             .child(badge("AirPlay", ui::green())))
         .child(text(t(status_key)).font(TextStyle::new(12.5, 500.0)).color(accent).wrap());
     let btn = match airplay {
-        AirPlayState::Running if external => el(),
+        _ if view.stopping => ui::small_spinner(blue()),
         AirPlayState::Running => pill_button("airplay-toggle", &t("sources.airplayStop"), true, |_: &mut State| {
-            command(|c| c.stop_airplay());
+            command(|c| c.stop_airplay_manually());
         }),
         AirPlayState::Stopped => pill_button("airplay-toggle", &t("sources.airplayStart"), true, |_: &mut State| {
             command(|c| c.start_airplay());
@@ -161,6 +163,9 @@ fn wifi_card(airplay: AirPlayState, route: &wair_win::audio::Transfer, p: &Pal) 
     };
     let mut card = col().key("sources-wifi-card").w_full().padding(14.0).gap(10.0)
         .child(row().w_full().gap(8.0).center_y().child(header).child(btn));
+    if view.receiver_failed {
+        card = card.child(text(t("sources.receiverFailed")).font(TextStyle::new(12.0, 500.0)).color(ui::red()).wrap());
+    }
     if airplay == AirPlayState::Running {
         card = card.child(text(t("sources.airplayHint")).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
         if !route.bonjour || route.receiver_pids.len() > 1 {

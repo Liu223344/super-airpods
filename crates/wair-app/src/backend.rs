@@ -1439,7 +1439,7 @@ impl Core {
     }
 
     fn exit_for_update(&self) {
-        log::info!("an update is being installed: closing (the service reopens wair-pods)");
+        log::info!("an update is being installed: closing (the service reopens super-airpods)");
         let exit = lock(&self.exit).take();
         self.stop();
         if let Some(exit) = exit {
