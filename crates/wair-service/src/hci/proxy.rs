@@ -829,8 +829,8 @@ impl HciProxy {
             return;
         }
         let remote_cid = ch.remote_cid();
-        if remote_cid != 0 && ch.is_open() {
-            if link.mic_streaming || link.mic_reported {
+        if remote_cid != 0 {
+            if ch.is_open() && (link.mic_streaming || link.mic_reported) {
                 let now = core.now();
                 core.send_l2cap(link.handle, remote_cid, &STOP_MICROPHONE);
                 link.mic_streaming = false;
@@ -3156,6 +3156,19 @@ mod tests {
         // Closing again must not emit duplicate disconnect signaling.
         rig.proxy.close(&ch);
         assert!(rig.sent().is_empty());
+    }
+
+    #[test]
+    fn close_during_configuration_disconnects() {
+        let rig = Rig::new();
+        rig.connect();
+        rig.encrypt();
+        let ch = rig.proxy.begin_open(ADDRESS).unwrap();
+        rig.sent();
+        rig.signal_in(0x03, 0xC0, &[0x41, 0, 0x40, 0x7F, 0, 0, 0, 0]);
+        rig.sent();
+        rig.proxy.close(&ch);
+        assert_eq!(rig.sent_signals(), [(0x06, 0xC2, vec![0x41, 0, 0x40, 0x7F])]);
     }
 
     #[test]
