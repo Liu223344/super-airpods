@@ -186,6 +186,8 @@ pub struct Live {
     pub press_speed: Option<u8>,
     /// 0 default, 1 shorter, 2 shortest.
     pub hold_duration: Option<u8>,
+    /// Adaptive Audio filtering, 0 to 100, if reported by the pair.
+    pub adaptive_strength: Option<u8>,
     /// Percent, 15 to 100.
     pub tone_volume: Option<u8>,
     /// [`wair_core::settings::StemModes`] bits.
@@ -1579,6 +1581,7 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(Spatial
         mic_side: st.mic_side(),
         press_speed: st.press_speed(),
         hold_duration: st.hold_duration(),
+        adaptive_strength: st.adaptive_strength(),
         tone_volume: st.tone_volume(),
         stem_modes: st.stem_modes(),
         hearing_aid_enrolled: st.hearing_aid_enrolled(),

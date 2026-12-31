@@ -192,6 +192,35 @@ fn slider<S: 'static>(key: &str, a11y: &str, value: i32, range: Range, change: i
         .child(track("rest", 1.0 - share, ui::ink().alpha(0.1)))
 }
 
+/// Keep dragging local to this pair. Only commit the final position.
+pub fn adaptive_strength(address: u64, level: Option<u8>, p: &Pal) -> El {
+    let title = t("nc.strength");
+    let value = i32::from(level.unwrap_or(50));
+    let readout = level.map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
+    let range = Range { min: 0, max: 100, step: 1 };
+    surface(col().key("adaptive-audio").w_full().px(16.0).py(12.0).gap(4.0), 12.0, p)
+        .child(row().w_full().center_y()
+            .child(label(&title, 14.0, 600.0, ui::ink()).grow(1.0))
+            .child(label(&readout, 13.0, 600.0, blue())))
+        .child(row().w_full().child(slider("adaptive-strength", &title, value, range, move |s: &mut State, v, done| {
+            if s.snap.attached != Some(address) {
+                s.slide = None;
+                return;
+            }
+            let slide = Slide::Adaptive(address, v);
+            slide.patch(&mut s.snap);
+            s.slide = (!done).then_some(slide);
+            if done {
+                write("adaptive strength", move |session| {
+                    session.address() == address && session.set_adaptive_strength(v as u8).unwrap_or(false)
+                });
+            }
+        })))
+        .child(row().w_full()
+            .child(label(&t("nc.moreSound"), 12.0, 500.0, p.label2).grow(1.0))
+            .child(label(&t("nc.lessSound"), 12.0, 500.0, p.label2)))
+}
+
 /// A slider row's value at its end, as the tone row shows it.
 fn slider_value(value: i32) -> El {
     label(&tf("battery.pct", &[("pct", &value.to_string())]), 13.0, 600.0, ui::ink().alpha(0.7)).w(44.0).align(Align::End)
@@ -718,6 +747,7 @@ fn check(on: bool) -> El {
 /// stored only when let go.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
+    Adaptive(u64, i32),
     /// A pair's "Lower media to".
     Duck(u64, i32),
     /// A mixer endpoint's volume.
@@ -729,6 +759,13 @@ pub enum Slide {
 impl Slide {
     pub fn patch(&self, snap: &mut crate::backend::Snapshot) {
         match self {
+            Slide::Adaptive(address, v) => {
+                if snap.attached == Some(*address) {
+                    if let Some(live) = snap.live.as_mut() {
+                        live.adaptive_strength = Some(*v as u8);
+                    }
+                }
+            }
             Slide::Duck(address, v) => {
                 if let Some(d) = snap.pairs.iter_mut().find(|d| d.address == *address) {
                     d.duck_percent = *v;

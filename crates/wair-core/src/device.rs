@@ -335,6 +335,7 @@ impl DeviceState {
     pub fn press_speed(&self) -> Option<u8> { Some(self.raw(setting::PRESS_SPEED)).filter(|&v| v <= 2) }
     /// 0 Default, 1 Shorter, 2 Shortest.
     pub fn hold_duration(&self) -> Option<u8> { Some(self.raw(setting::HOLD_DURATION)).filter(|&v| v <= 2) }
+    pub fn adaptive_strength(&self) -> Option<u8> { self.setting(setting::ADAPTIVE_STRENGTH) }
     pub fn tone_volume(&self) -> Option<u8> { self.setting(setting::TONE_VOLUME).map(|v| v.min(100)) }
     pub fn hearing_aid_enrolled(&self) -> Option<bool> { self.flag(setting::HEARING_AID) }
     /// Hearing aid (0x2C enabled byte) and Hearing Assist (0x33) both on.

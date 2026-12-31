@@ -331,6 +331,17 @@ impl Session {
         self.inner.send_setting(&aap::setting(setting::PERSONALIZED_VOLUME, aap::bool_byte(on), 0))
     }
 
+    /// Adaptive Audio filtering: 0 lets in more sound, 100 filters the most.
+    pub fn set_adaptive_strength(&self, level: u8) -> Result<bool, CommandError> {
+        if level > 100 {
+            return Err(CommandError::Invalid("adaptive strength is 0..=100"));
+        }
+        if !self.inner.capabilities().has(Capabilities::ADAPTIVE) {
+            return Err(CommandError::Unsupported("this pair has no Adaptive Audio"));
+        }
+        Ok(self.inner.send_setting(&aap::setting(setting::ADAPTIVE_STRENGTH, level, 0)))
+    }
+
     pub fn set_one_bud_anc(&self, on: bool) -> bool {
         self.inner.send_setting(&aap::setting(setting::ONE_BUD_ANC, aap::bool_byte(on), 0))
     }

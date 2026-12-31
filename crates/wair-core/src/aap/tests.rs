@@ -101,10 +101,19 @@ fn settings_and_capabilities() {
     apply(&setting(setting::HEARING_ASSIST, 0x01, 0), &mut s, 0);
     assert!(s.hearing_aid_enabled());
 
-    // Adaptive strength only reveals the Adaptive feature.
+    assert_eq!(s.adaptive_strength(), None);
     let c = apply(&setting(setting::ADAPTIVE_STRENGTH, 0x32, 0), &mut s, 0);
-    assert_eq!(c, Change::CAPABILITIES);
+    assert_eq!(c, Change::CAPABILITIES | Change::SETTINGS);
     assert!(s.capabilities().has(Capabilities::ADAPTIVE));
+    assert_eq!(s.adaptive_strength(), Some(50));
+    for level in [0, 37, 100] {
+        let packet = setting(setting::ADAPTIVE_STRENGTH, level, 0);
+        assert_eq!(apply(&packet, &mut s, 0), Change::SETTINGS);
+        assert_eq!(s.adaptive_strength(), Some(level));
+        assert_eq!(apply(&packet, &mut s, 0), Change::NONE);
+    }
+    assert_eq!(apply(&setting(setting::ADAPTIVE_STRENGTH, 101, 0), &mut s, 0), Change::NONE);
+    assert_eq!(s.adaptive_strength(), Some(100));
 }
 
 #[test]

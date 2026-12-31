@@ -466,9 +466,15 @@ fn noise_control(s: &State, width: f32, p: &ui::Pal) -> Option<El> {
             .child(label(&name, 11.5, if on { 650.0 } else { 520.0 }, tint)
                 .wrap().align(Align::Center).w(seg - 6.0))
     });
-    Some(col().key("noise").w_full().gap(7.0)
+    let mut group = col().key("noise").w_full().gap(7.0)
         .child(label(&t("nc.title"), 13.0, 600.0, p.label2).px(16.0))
-        .child(track.children(options)))
+        .child(track.children(options));
+    if live.listening_mode == Some(ListeningMode::Adaptive) && live.caps.has(Capabilities::ADAPTIVE) {
+        if let Some(address) = s.snap.attached {
+            group = group.child(pages::adaptive_strength(address, live.adaptive_strength, p));
+        }
+    }
+    Some(group)
 }
 
 /// The mode's line icon (the C# app's `icons.tsx`).
@@ -657,6 +663,7 @@ fn demo_state() -> State {
             mic_side: Some(MicSide::Automatic),
             press_speed: Some(0),
             hold_duration: Some(1),
+            adaptive_strength: Some(50),
             tone_volume: Some(70),
             stem_modes: Some(StemModes::DEFAULT.0 | StemModes::ADAPTIVE),
             hearing_aid_enrolled: Some(true),

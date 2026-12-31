@@ -229,6 +229,19 @@ fn the_service_ending_the_channel() {
 }
 
 #[test]
+fn adaptive_strength_writes_and_tracks_levels() {
+    let rig = Rig::start(airpods(), FakeStore::with("A3048", |_| {}));
+    rig.attached();
+    for level in [0, 43, 100] {
+        assert_eq!(rig.session.set_adaptive_strength(level), Ok(true));
+        assert_eq!(rig.session.state().adaptive_strength(), Some(level));
+        assert!(rig.pair.settings_written().contains(&(setting::ADAPTIVE_STRENGTH, level)));
+    }
+    assert!(matches!(rig.session.set_adaptive_strength(101), Err(CommandError::Invalid(_))));
+    assert_eq!(rig.session.state().adaptive_strength(), Some(100));
+}
+
+#[test]
 fn call_audio_and_unknown_messages() {
     let rig = Rig::start(airpods(), FakeStore::with("A3048", |_| {}));
     rig.attached();
@@ -310,6 +323,7 @@ fn commands_a_pair_cannot_take() {
     assert!(matches!(rig.session.set_allow_off(true), Err(CommandError::Unsupported(_))));
     assert!(matches!(rig.session.set_heart_rate(true), Err(CommandError::Unsupported(_))));
     assert!(matches!(rig.session.set_hearing_aid(true), Err(CommandError::Unsupported(_))));
+    assert!(matches!(rig.session.set_adaptive_strength(50), Err(CommandError::Unsupported(_))));
     assert!(matches!(rig.session.set_tone_volume(101), Err(CommandError::Invalid(_))));
     assert!(matches!(rig.session.set_press_speed(3), Err(CommandError::Invalid(_))));
     assert!(matches!(rig.session.set_hold_duration(3), Err(CommandError::Invalid(_))));

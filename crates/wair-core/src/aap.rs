@@ -272,7 +272,8 @@ pub fn apply_setting(p: &[u8], state: &mut DeviceState) -> Change {
             let b = state.set_hearing_aid_enabled(p[8]);
             if a | b { Change::SETTINGS } else { Change::NONE }
         }
-        MIC_SIDE | EAR_DETECTION | PRESS_SPEED | HOLD_DURATION | ONE_BUD_ANC | TONE_VOLUME | PERSONALIZED_VOLUME
+        ADAPTIVE_STRENGTH if value > 100 => Change::NONE,
+        ADAPTIVE_STRENGTH | MIC_SIDE | EAR_DETECTION | PRESS_SPEED | HOLD_DURATION | ONE_BUD_ANC | TONE_VOLUME | PERSONALIZED_VOLUME
         | CONVERSATION_AWARENESS | HEARING_ASSIST | ALLOW_OFF | STEM_MODES => {
             if state.set_setting(id, value) { Change::SETTINGS } else { Change::NONE }
         }
