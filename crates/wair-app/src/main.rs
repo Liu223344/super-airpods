@@ -442,7 +442,7 @@ fn noise_control(s: &State, width: f32, p: &ui::Pal) -> Option<El> {
     let modes = available_modes(live.caps);
     let seg = (w - 8.0) / modes.len() as f32;
     let at = modes.iter().position(|(m, _)| Some(*m) == live.listening_mode);
-    let mut track = surface(el().key("modes").size(w, 68.0), 12.0, p);
+    let mut track = el().key("modes").size(w, 68.0);
     if let Some(i) = at {
         // The one tinted control of the view: the mode in use.
         track = track.child(el().key("mode-knob").absolute(4.0 + seg * i as f32, 4.0).size(seg, 60.0).radius(9.0).continuous_corners()
@@ -466,15 +466,16 @@ fn noise_control(s: &State, width: f32, p: &ui::Pal) -> Option<El> {
             .child(label(&name, 11.5, if on { 650.0 } else { 520.0 }, tint)
                 .wrap().align(Align::Center).w(seg - 6.0))
     });
-    let mut group = col().key("noise").w_full().gap(7.0)
-        .child(label(&t("nc.title"), 13.0, 600.0, p.label2).px(16.0))
+    let mut group = surface(col().key("mode-card").w_full(), 16.0, p)
         .child(track.children(options));
     if live.listening_mode == Some(ListeningMode::Adaptive) && live.caps.has(Capabilities::ADAPTIVE) {
         if let Some(address) = s.snap.attached {
             group = group.child(pages::adaptive_strength(address, live.adaptive_strength, p));
         }
     }
-    Some(group)
+    Some(col().key("noise").w_full().gap(7.0)
+        .child(label(&t("nc.title"), 13.0, 600.0, p.label2).px(16.0))
+        .child(group))
 }
 
 /// The mode's line icon (the C# app's `icons.tsx`).

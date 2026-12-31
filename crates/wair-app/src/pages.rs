@@ -198,11 +198,15 @@ pub fn adaptive_strength(address: u64, level: Option<u8>, p: &Pal) -> El {
     let value = i32::from(level.unwrap_or(50));
     let readout = level.map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
     let range = Range { min: 0, max: 100, step: 1 };
-    surface(col().key("adaptive-audio").w_full().px(16.0).py(12.0).gap(4.0), 12.0, p)
+    col().key("adaptive-audio").w_full().px(16.0).py(12.0).gap(6.0)
+        .child(el().w_full().h(1.0).fill(p.ink.alpha(0.09)))
         .child(row().w_full().center_y()
             .child(label(&title, 14.0, 600.0, ui::ink()).grow(1.0))
-            .child(label(&readout, 13.0, 600.0, blue())))
-        .child(row().w_full().child(slider("adaptive-strength", &title, value, range, move |s: &mut State, v, done| {
+            .child(row().size(56.0, 26.0).center().radius(13.0).fill(blue().alpha(0.14))
+                .child(label(&readout, 13.0, 650.0, blue()))))
+        .child(row().w_full().center_y().gap(12.0)
+            .child(icon(&ui::NC_TRANSPARENCY, 18.0).color(p.label2))
+            .child(slider("adaptive-strength", &title, value, range, move |s: &mut State, v, done| {
             if s.snap.attached != Some(address) {
                 s.slide = None;
                 return;
@@ -215,7 +219,8 @@ pub fn adaptive_strength(address: u64, level: Option<u8>, p: &Pal) -> El {
                     session.address() == address && session.set_adaptive_strength(v as u8).unwrap_or(false)
                 });
             }
-        })))
+        }).h(38.0))
+            .child(icon(&ui::NC_ANC, 18.0).color(p.label2)))
         .child(row().w_full()
             .child(label(&t("nc.moreSound"), 12.0, 500.0, p.label2).grow(1.0))
             .child(label(&t("nc.lessSound"), 12.0, 500.0, p.label2)))
