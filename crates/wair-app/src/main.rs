@@ -88,6 +88,7 @@ enum Page {
     Pair,
     Mixer,
     AudioSources,
+    SpatialDiag,
     MicModes,
     Enhancement,
     Hotkeys,
@@ -107,6 +108,7 @@ impl Page {
             Page::Pair => Some("pair.title"),
             Page::Mixer => Some("mixer.title"),
             Page::AudioSources => Some("sources.title"),
+            Page::SpatialDiag => Some("spatial.diag.title"),
             Page::MicModes => Some("mic.modes"),
             Page::Enhancement => Some("mic.enhancement"),
             Page::Hotkeys => Some("hotkeys.title"),
@@ -116,6 +118,7 @@ impl Page {
     /// Where back goes.
     fn parent(self) -> Page {
         match self {
+            Page::SpatialDiag => Page::Home,
             Page::Language | Page::Mixer | Page::AudioSources | Page::MicModes | Page::Hotkeys | Page::History => Page::Windows,
             _ => Page::Home,
         }
@@ -158,6 +161,7 @@ impl State {
         tx.settle();
         if page == Page::History { self.timeline.reset_chart(); }
         if page == Page::AudioSources { command(|c| c.refresh_audio_sources()); }
+        if page == Page::SpatialDiag { command(|c| c.refresh_spatial_diag()); }
         self.uninstall = Default::default();
         if self.takeover == pages::Takeover::Confirm { self.takeover = pages::Takeover::Idle; }
         self.page = page;
@@ -564,6 +568,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Legal, ..) => content = content.children(pages::legal(&p)),
         (Page::Mixer, ..) => content = content.children(pages::mixer(&s.snap.mixer, &p)),
         (Page::AudioSources, ..) => content = content.children(pages::audio_sources(&s.snap, &p)),
+        (Page::SpatialDiag, _, live) => content = content.children(pages::spatial_diag(&s.snap, live, &p)),
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
         (Page::Enhancement, ..) => content = content.children(pages::enhancement(&s.snap.mic, &p)),
         (_, Some(d), _) => {
@@ -677,6 +682,7 @@ fn demo_state() -> State {
         Some("pair") => Page::Pair,
         Some("mixer") => Page::Mixer,
         Some("sources") => Page::AudioSources,
+        Some("spatial-diag") => Page::SpatialDiag,
         Some("micmodes") => Page::MicModes,
         Some("enhancement") => Page::Enhancement,
         Some("hotkeys") => Page::Hotkeys,

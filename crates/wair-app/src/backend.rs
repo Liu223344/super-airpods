@@ -221,6 +221,7 @@ pub struct Snapshot {
     pub prefs: Prefs,
     pub mixer: MixerView,
     pub audio_sources: AudioSourcesView,
+    pub spatial_diag: wair_win::spatial_diag::SpatialDiagnostics,
     pub mic: MicView,
     pub service: ServiceView,
 }
@@ -354,6 +355,7 @@ pub struct Core {
     playback: Mutex<playback::Check>,
     audio_sources: Mutex<AudioSourcesView>,
     spatial: Mutex<(SpatialMode, HeadPose, bool)>,
+    spatial_diag: Mutex<wair_win::spatial_diag::SpatialDiagnostics>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -451,6 +453,7 @@ pub fn start() -> io::Result<String> {
         playback: Mutex::default(),
         audio_sources: Mutex::default(),
         spatial: Mutex::new((SpatialMode::Off, HeadPose::default(), false)),
+        spatial_diag: Mutex::default(),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -882,7 +885,8 @@ impl Core {
         let playback = lock(&self.playback).for_pair(attached);
         let mut audio_sources = lock(&self.audio_sources).clone();
         audio_sources.airplay = audio_sources::airplay_state();
-        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
+        let spatial_diag = lock(&self.spatial_diag).clone();
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, spatial_diag, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -1555,6 +1559,16 @@ impl Core {
         sp.2 = true;
         drop(sp);
         self.mark();
+    }
+
+    pub fn refresh_spatial_diag(self: &Arc<Self>) {
+        let addr = self.session().map(|s| s.address());
+        let core = self.clone();
+        let _ = thread::Builder::new().name("spatial-diag".into()).spawn(move || {
+            let diag = wair_win::spatial_diag::inspect(addr);
+            *lock(&core.spatial_diag) = diag;
+            core.mark();
+        });
     }
 
     pub fn stop(&self) {
