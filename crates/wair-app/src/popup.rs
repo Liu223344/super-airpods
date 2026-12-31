@@ -1156,23 +1156,21 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
         .child(line.child(label(&pct, 14.0, 620.0, p.ink).w(44.0).align(Align::End)));
     let live = s.controls.as_ref().filter(|_| !simulated && s.attached.as_ref().is_some_and(|a| a.address == address));
     let locked = needs_wear(d, live);
-    let (enabled, selected) = if simulated {
+    let (modes, selected) = if simulated {
         (crate::MODES.to_vec(), Some(crate::ListeningMode::Transparency))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
-        (crate::available_modes(live.caps), live.listening_mode)
+        (crate::available_modes(live), live.listening_mode)
     } else {
-        (Vec::new(), None)
+        return c;
     };
-    let width = ART_W / crate::MODES.len() as f32;
-    let buttons = crate::MODES.into_iter().map(|(mode, key)| {
-        let supported = enabled.iter().any(|&(m, _)| m == mode);
-        let allowed = supported && !locked;
+    let width = ART_W / modes.len() as f32;
+    let buttons = modes.into_iter().map(|(mode, key)| {
         let on = selected == Some(mode);
         let title = t(key);
-        let tint = if !supported && !locked { p.ink.alpha(0.3) } else if on { ui::blue() } else { p.ink.alpha(0.75) };
+        let tint = if on { ui::blue() } else { p.ink.alpha(0.75) };
         let button = col().key(key).w(width).items_center().gap(5.0)
-            .role("radio").checked(on).disabled(!allowed).label(title.clone());
-        let button = if !allowed { button } else {
+            .role("radio").checked(on).disabled(locked).label(title.clone());
+        let button = if locked { button } else {
             button.on_press(move |s: &mut PopupState| {
                 if simulated || !s.live || s.attached.as_ref().map(|d| d.address) != Some(address) { return; }
                 let Some(device) = s.devices.get(s.active) else { return };
