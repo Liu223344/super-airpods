@@ -109,11 +109,21 @@ impl Battery {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeartEar {
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HeartRateStatus {
     #[default]
     Off,
     Starting,
     Streaming,
+    /// Both buds are confirmed out. Resume on wear without changing the saved switch.
+    Paused,
     /// No sensor reading after every start attempt.
     NoReading,
     /// A start packet could not be written.
@@ -167,6 +177,9 @@ pub struct DeviceState {
     /// Conversation-awareness level (0x4B byte 9).
     pub conversation_level: Option<u8>,
     pub heart_rate: HeartRateStatus,
+    /// Single-ear inference at the last sample. Never treat the primary bud as a sensor ID.
+    pub heart_inferred: Option<HeartEar>,
+    pub heart_suggestion: Option<HeartEar>,
     pub heart_rate_bpm: Option<u8>,
     pub heart_rate_confidence: u8,
     /// A heart-rate reading arrived at least once in this session.
@@ -203,6 +216,8 @@ impl DeviceState {
             secondary_ear: None,
             conversation_level: None,
             heart_rate: HeartRateStatus::Off,
+            heart_inferred: None,
+            heart_suggestion: None,
             heart_rate_bpm: None,
             heart_rate_confidence: 0,
             heart_rate_available: false,
@@ -329,7 +344,38 @@ impl DeviceState {
     pub fn media_assist_calls(&self) -> Option<bool> { self.media_assist_on(crate::aap::MEDIA_ASSIST_CALLS_OFFSET) }
     pub fn media_assist_media(&self) -> Option<bool> { self.media_assist_on(crate::aap::MEDIA_ASSIST_MEDIA_OFFSET) }
 
-    /// Heart rate may be started: reported, or in the model's baseline.
+    /// Missing or transitional ear reports must not stop an active stream.
+    pub fn neither_worn(&self) -> bool {
+        use EarStatus::{OutOfEar, InCase, Disconnected};
+        let out = |ear| matches!(ear, Some(OutOfEar | InCase | Disconnected));
+        out(self.primary_ear) && out(self.secondary_ear)
+    }
+
+    pub fn single_worn_ear(&self) -> Option<HeartEar> {
+        use EarStatus::{InEar, OutOfEar, InCase, Disconnected};
+        match (self.left_ear()?, self.right_ear()?) {
+            (InEar, OutOfEar | InCase | Disconnected) => Some(HeartEar::Left),
+            (OutOfEar | InCase | Disconnected, InEar) => Some(HeartEar::Right),
+            _ => None,
+        }
+    }
+
+    /// Wearing guidance only. RTBuddy doesn't give us a verified ear selector.
+    pub(crate) fn update_heart_guidance(&mut self) {
+        use HeartEar::{Left, Right};
+        let single = self.single_worn_ear();
+        if single != self.heart_inferred { self.heart_inferred = None; }
+        if (self.left_ear(), self.right_ear()) != (Some(EarStatus::InEar), Some(EarStatus::InEar)) {
+            self.heart_suggestion = single;
+            return;
+        }
+        if let (Some(l), Some(r)) = (self.left_battery().percent, self.right_battery().percent) {
+            if l.abs_diff(r) > 10 || (self.heart_suggestion.is_none() && l != r) {
+                self.heart_suggestion = Some(if l > r { Left } else { Right });
+            }
+        }
+    }
+
     pub fn heart_rate_supported(&self) -> bool { self.capabilities.has(Capabilities::HEART_RATE) }
 
     /// Pod settings this session reported or wrote, the rest from `fallback`.

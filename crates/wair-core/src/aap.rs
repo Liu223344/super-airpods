@@ -108,7 +108,7 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
     if !has_header(p) {
         return Change::NONE;
     }
-    match opcode(p) {
+    let change = match opcode(p) {
         0x04 if p.len() >= 7 => apply_battery(p, state),
         0x06 if p.len() >= 8 => apply_ear(p, state),
         // Bud role (apple-wireshark AACP dissector): 01 = left is primary, 02 = right is primary.
@@ -137,7 +137,11 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
             changed | state.observe(Capabilities(Capabilities::MEDIA_ASSIST))
         }
         _ => Change::NONE,
+    };
+    if change.contains(Change::EAR) || change.contains(Change::BATTERY) {
+        state.update_heart_guidance();
     }
+    change
 }
 
 /// Parses the 0x31 reply: count, then {type u16, length u16, key} entries. `None` if this is not a
@@ -308,6 +312,9 @@ const MAX_DEPTH: usize = 3;
 
 fn apply_heart_rate(p: &[u8], state: &mut DeviceState) -> Change {
     let Some((bpm, confidence)) = parse_heart_rate(p) else { return Change::NONE };
+    // Ignore delayed samples from the old stream after removal.
+    if state.neither_worn() || state.heart_rate == HeartRateStatus::Paused { return Change::NONE; }
+    state.heart_inferred = state.single_worn_ear();
     state.heart_rate_bpm = Some(bpm);
     state.heart_rate_confidence = confidence;
     state.heart_rate_available = true;

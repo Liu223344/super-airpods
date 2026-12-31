@@ -135,6 +135,7 @@ struct Signals {
     keys_replies: u32,
     heart_rate_readings: u32,
     ear_changes: u32,
+    neither_worn: bool,
 }
 
 #[derive(Default)]
@@ -585,7 +586,11 @@ impl Inner {
             self.signal(|s| s.heart_rate_readings += 1);
         }
         if change.contains(Change::EAR) {
-            self.signal(|s| s.ear_changes += 1);
+            let neither_worn = lock(&self.state).neither_worn();
+            self.signal(|s| {
+                s.ear_changes += 1;
+                s.neither_worn = neither_worn;
+            });
         }
         let (done, reported) = {
             let st = lock(&self.state);
@@ -926,11 +931,17 @@ impl Inner {
             return Ok(true);
         }
         self.set_heart_rate_status(HeartRateStatus::Off, true);
+        Ok(self.stop_heart_stream())
+    }
+
+    fn stop_heart_stream(&self) -> bool {
         let stream = |service| {
             let seq = self.next_sequence();
             self.write(&aap::heart_rate_stream(seq, service, 0))
         };
-        Ok(stream(aap::HEART_RATE_SERVICE) && stream(aap::HEART_RATE_LEGACY_SERVICE))
+        let current = stream(aap::HEART_RATE_SERVICE);
+        let legacy = stream(aap::HEART_RATE_LEGACY_SERVICE);
+        current && legacy
     }
 
     fn next_sequence(&self) -> u8 {
@@ -946,32 +957,43 @@ impl Inner {
         let stopped = || stop.load(Ordering::SeqCst);
         let mut backoff = HEART_RATE_BACKOFF_MS;
         loop {
+            if lock(&self.signals).neither_worn {
+                self.set_heart_rate_status(HeartRateStatus::Paused, true);
+                // A transient stop write failure must not strand the worker in Paused.
+                if !self.stop_heart_stream() { log::warn!("heart rate: pause request failed"); }
+                while !self.wait_for(Duration::from_secs(3600), |s| !s.neither_worn || stopped())? {}
+                if stopped() { return Ok(()); }
+                backoff = HEART_RATE_BACKOFF_MS;
+                self.set_heart_rate_status(HeartRateStatus::Starting, true);
+            }
             if !self.start_heart_rate_stream(stop)? {
                 return Ok(());
             }
             if stopped() {
                 return Ok(());
             }
+            if lock(&self.signals).neither_worn { continue; }
             if lock(&self.state).heart_rate == HeartRateStatus::Streaming {
                 backoff = HEART_RATE_BACKOFF_MS;
                 // Watch the stream until it goes quiet.
                 loop {
                     let before = lock(&self.signals).heart_rate_readings;
-                    let got = self.wait_for(self.timings.ms(HEART_RATE_STALE_MS), |s| s.heart_rate_readings > before || stopped())?;
+                    let got = self.wait_for(self.timings.ms(HEART_RATE_STALE_MS), |s| s.heart_rate_readings > before || s.neither_worn || stopped())?;
                     if stopped() {
                         return Ok(());
                     }
-                    if !got {
+                    if !got || lock(&self.signals).neither_worn {
                         break;
                     }
                 }
+                if lock(&self.signals).neither_worn { continue; }
                 log::info!("heart rate: no reading for {} s, requesting the stream again", HEART_RATE_STALE_MS / 1000);
                 self.set_heart_rate_status(HeartRateStatus::Starting, true);
                 continue;
             }
             // No reading after every attempt (often: no bud in an ear). Try again later.
             let ears = lock(&self.signals).ear_changes;
-            self.wait_for(self.timings.ms(backoff), |s| s.ear_changes != ears || stopped())?;
+            self.wait_for(self.timings.ms(backoff), |s| s.ear_changes != ears || s.neither_worn || stopped())?;
             if stopped() {
                 return Ok(());
             }
@@ -993,7 +1015,7 @@ impl Inner {
                 Some(true) => {}
             }
             let got = self.wait_for(self.timings.ms(HEART_RATE_FIRST_READING_MS), |s| {
-                s.heart_rate_readings > before || stop.load(Ordering::SeqCst)
+                s.heart_rate_readings > before || s.neither_worn || stop.load(Ordering::SeqCst)
             })?;
             if stop.load(Ordering::SeqCst) || got {
                 return Ok(true);
@@ -1041,6 +1063,7 @@ impl Inner {
             st.heart_rate = status;
             if clear_reading {
                 st.heart_rate_bpm = None;
+                st.heart_inferred = None;
             }
             Change::HEART_RATE
         });

@@ -131,6 +131,7 @@ pub struct MixerView {
 /// The app's own settings.
 #[derive(Clone, Debug, Default)]
 pub struct Prefs {
+    pub heart_ear: wair_core::device::HeartEar,
     /// The case card for a pair connected here.
     pub case_popup: bool,
     /// Connect a pair whose case opens nearby.
@@ -170,6 +171,9 @@ pub struct Live {
     pub heart_rate: Option<u8>,
     /// Heart rate is switched on (starting, streaming or waiting for a reading).
     pub heart_rate_on: bool,
+    pub heart_paused: bool,
+    pub heart_suggestion: Option<wair_core::device::HeartEar>,
+    pub heart_inferred: Option<wair_core::device::HeartEar>,
     pub ear_detection: Option<bool>,
     pub conversation_awareness: Option<bool>,
     pub personalized_volume: Option<bool>,
@@ -828,6 +832,9 @@ impl Core {
                     left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
                     right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
                     heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
+                    heart_paused: st.heart_rate == wair_core::device::HeartRateStatus::Paused,
+                    heart_suggestion: st.heart_suggestion,
+                    heart_inferred: st.heart_inferred,
                     heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
                     ear_detection: st.ear_detection(),
                     conversation_awareness: st.conversation_awareness(),
@@ -851,6 +858,7 @@ impl Core {
             let store = self.profile.lock();
             let ui = &store.settings.ui;
             Prefs {
+                heart_ear: ui.heart_ear,
                 case_popup: ui.show_case_popup != Some(false),
                 connect_on_open: ui.connect_on_case_open == Some(true),
                 heart_overlay: store.settings.heart_overlay.clone().unwrap_or_default(),
@@ -1276,6 +1284,14 @@ impl Core {
             log::warn!("hotkeys not saved: {e}");
         }
         self.mark();
+    }
+
+    pub fn set_heart_preference(&self, ear: wair_core::device::HeartEar) {
+        self.save_ui("heart ear preference", |ui| {
+            let changed = ui.heart_ear != ear;
+            ui.heart_ear = ear;
+            changed
+        });
     }
 
     pub fn set_case_popup(&self, on: bool) {

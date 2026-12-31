@@ -641,7 +641,7 @@ fn demo_state() -> State {
         }],
         mic: demo_mic(),
         mixer: demo_mixer(),
-        prefs: backend::Prefs { case_popup: true, connect_on_open: false, heart_overlay: Default::default(), language: "system".into(), startup: false, first_run: false, theme: theme_arg(), hotkeys: Default::default() },
+        prefs: backend::Prefs { heart_ear: Default::default(), case_popup: true, connect_on_open: false, heart_overlay: Default::default(), language: "system".into(), startup: false, first_run: false, theme: theme_arg(), hotkeys: Default::default() },
         attached: Some(address),
         live: Some(Live {
             caps: model.capabilities,
@@ -658,6 +658,9 @@ fn demo_state() -> State {
             right_in_ear: Some(true),
             heart_rate: Some(72),
             heart_rate_on: true,
+            heart_suggestion: Some(wair_core::device::HeartEar::Right),
+            heart_paused: false,
+            heart_inferred: None,
             ear_detection: Some(true),
             conversation_awareness: Some(true),
             personalized_volume: Some(false),

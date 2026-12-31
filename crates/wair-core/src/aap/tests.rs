@@ -221,6 +221,31 @@ fn proximity_keys_reply() {
 
 /// A protobuf field: key varint then the value.
 #[test]
+fn heart_guidance_requires_fresh_wear_and_switches_only_above_ten_points() {
+    use crate::device::HeartEar::{Left, Right};
+    let mut s = state();
+    let battery = |l, r| packet(4, &[2, 4, 1, l, 2, 1, 2, 1, r, 2, 1]);
+    apply(&battery(80, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, None);
+    apply(&packet(6, &[0, 0]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    apply(&battery(65, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    apply(&battery(64, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Right));
+    apply(&packet(6, &[0, 1]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    assert_eq!(s.heart_inferred, None);
+    apply(&heart_rate_frame(72, 0x90, 1), &mut s, 0);
+    assert_eq!(s.heart_inferred, Some(Left));
+    apply(&packet(6, &[2, 0]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Right));
+    assert_eq!(s.heart_inferred, None);
+    apply(&packet(6, &[2, 2]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, None);
+}
+
+#[test]
 fn heart_rate_readings() {
     assert_eq!(parse_heart_rate(&heart_rate_frame(72, 0x90, 1)), Some((72, 0x90)));
     assert_eq!(parse_heart_rate(&heart_rate_frame(72, 0x90, 2)), None, "log type");
