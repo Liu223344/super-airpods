@@ -341,7 +341,7 @@
     "mic.left": "始终左侧",
     "mic.right": "始终右侧",
     "features.title": "功能",
-    "spatial.title": "空间音频",
+    "spatial.title": "空间音频（实验性）",
     "spatial.desc": "OpenAL Soft 仅处理本应用混音器送往 AirPods 的立体声音频。",
     "spatial.off": "关",
     "spatial.fixed": "固定",

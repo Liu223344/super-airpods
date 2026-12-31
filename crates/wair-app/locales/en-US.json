@@ -341,7 +341,7 @@
     "mic.left": "Always Left",
     "mic.right": "Always Right",
     "features.title": "Features",
-    "spatial.title": "Spatial audio",
+    "spatial.title": "Spatial audio (experimental)",
     "spatial.desc": "OpenAL Soft processes only stereo audio sent to AirPods through this app’s mixer.",
     "spatial.off": "Off",
     "spatial.fixed": "Fixed",
