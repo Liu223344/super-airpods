@@ -45,6 +45,176 @@ pub fn master_volume(percent: Option<i32>) -> windows::core::Result<i32> {
     }
 }
 
+/// Audio actually routed to the current multimedia output. No global volume changes.
+#[derive(Clone, Default, Debug)]
+pub struct Transfer {
+    pub output: String,
+    pub percent: Option<i32>,
+    pub muted: bool,
+    pub receiver_pids: Vec<u32>,
+    pub airplay: bool,
+    pub airplay_muted: bool,
+    pub bluetooth: Vec<PhoneLevel>,
+    pub bonjour: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PhoneLevel {
+    pub name: String,
+    pub muted: bool,
+    pub gain: Option<(i32, i32)>,
+}
+
+pub fn receivers() -> Vec<u32> {
+    use windows_sys::Win32::{Foundation::{CloseHandle, INVALID_HANDLE_VALUE}, System::Diagnostics::ToolHelp::*};
+    let mut result = Vec::new();
+    // SAFETY: a read-only snapshot with an initialized entry and a single close.
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if handle == INVALID_HANDLE_VALUE { return result; }
+        let mut item: PROCESSENTRY32W = std::mem::zeroed();
+        item.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(handle, &mut item);
+        while ok != 0 {
+            let end = item.szExeFile.iter().position(|c| *c == 0).unwrap_or(item.szExeFile.len());
+            if String::from_utf16_lossy(&item.szExeFile[..end]).eq_ignore_ascii_case("uxplay-windows.exe") {
+                result.push(item.th32ProcessID);
+            }
+            ok = Process32NextW(handle, &mut item);
+        }
+        CloseHandle(handle);
+    }
+    result
+}
+
+fn friendly(device: &IMMDevice) -> Option<String> {
+    use windows::Win32::{Devices::FunctionDiscovery::PKEY_Device_FriendlyName, System::Variant::VT_LPWSTR};
+    // SAFETY: copy the name before releasing the owning variant.
+    unsafe {
+        let mut value = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let inner = &value.Anonymous.Anonymous;
+        let name = if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
+            inner.Anonymous.pwszVal.to_string().ok()
+        } else { None };
+        let _ = PropVariantClear(&mut value);
+        name
+    }
+}
+
+fn session_string(s: windows::core::Result<windows::core::PWSTR>) -> Option<String> {
+    let s = s.ok()?;
+    if s.is_null() { return None; }
+    // SAFETY: WASAPI returns a COM-allocated, terminated string.
+    unsafe {
+        let copy = s.to_string().ok();
+        CoTaskMemFree(Some(s.0.cast()));
+        copy
+    }
+}
+
+fn phone_matches(label: &str, name: &str) -> bool {
+    let label = label.to_lowercase();
+    let name = name.trim().to_lowercase();
+    if name.is_empty() { return false; }
+    let Some(prefix) = label.trim_end_matches(')').strip_suffix(" a2dp snk") else { return false };
+    prefix.strip_suffix(&name).is_some_and(|p| p.is_empty() || p.ends_with('(') || p.ends_with("- "))
+}
+
+fn capture_id(session: &str) -> Option<String> {
+    let (_, id) = session.rsplit_once("%b")?;
+    if id.len() != 38 || !id.starts_with('{') || !id.ends_with('}') { return None; }
+    for (i,b) in id.as_bytes()[1..37].iter().enumerate() {
+        if matches!(i, 8|13|18|23) { if *b != b'-' { return None; } }
+        else if !b.is_ascii_hexdigit() { return None; }
+    }
+    Some(format!("{{0.0.1.00000000}}.{id}"))
+}
+
+fn inspect_transfer(names: &[String]) -> (Transfer, Vec<(String, windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume)>) {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::{Endpoints::IAudioEndpointVolume, IAudioSessionControl2, ISimpleAudioVolume, eMultimedia};
+    let mut info = Transfer { receiver_pids: receivers(), bonjour: crate::pipe::service_process_id("Bonjour Service").is_some(), ..Default::default() };
+    let mut inputs = Vec::new();
+    let Ok(devices) = enumerator() else { return (info, inputs) };
+    // SAFETY: all COM handles remain on this initialized thread. Inspect only live sessions.
+    unsafe {
+        let Ok(out) = devices.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return (info, inputs) };
+        info.output = friendly(&out).unwrap_or_default();
+        if let Ok(v) = out.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+            info.percent = v.GetMasterVolumeLevelScalar().ok().map(|v| (v*100.).round() as i32);
+            info.muted = v.GetMute().is_ok_and(|v| v.as_bool()) || info.percent == Some(0);
+        }
+        let Ok(list) = out.Activate::<IAudioSessionManager2>(CLSCTX_ALL,None).and_then(|m| m.GetSessionEnumerator()) else { return (info, inputs) };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(s) = list.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+            if s.GetState().ok() != Some(AudioSessionStateActive) { continue; }
+            let muted = s.cast::<ISimpleAudioVolume>().is_ok_and(|v|
+                v.GetMute().is_ok_and(|b| b.as_bool()) || v.GetMasterVolume().ok() == Some(0.));
+            if s.GetProcessId().is_ok_and(|id| info.receiver_pids.contains(&id)) {
+                info.airplay = true;
+                info.airplay_muted = muted;
+                continue;
+            }
+            let Some(label) = session_string(s.GetDisplayName()) else { continue };
+            let mut matched = names.iter().filter(|n| phone_matches(&label, n));
+            let Some(name) = matched.next() else { continue };
+            if matched.next().is_some() { continue; }
+            let mut phone = PhoneLevel {name: name.clone(), muted, gain: None};
+            // A2DP Sink endpoints can be hidden from normal capture enumeration. Only
+            // enable gain when both the session and the exact capture endpoint agree.
+            if let Some(id) = session_string(s.GetSessionIdentifier()).and_then(|s| capture_id(&s))
+                && let Ok(input) = devices.GetDevice(PCWSTR(wide(&id).as_ptr()))
+                && input.GetState().ok() == Some(DEVICE_STATE_ACTIVE)
+                && friendly(&input).as_deref() == Some(&label)
+                && let Ok(v) = input.Activate::<IAudioEndpointVolume>(CLSCTX_ALL,None)
+            {
+                phone.muted |= v.GetMute().is_ok_and(|b| b.as_bool());
+                let (mut low,mut high,mut step) = (0.,0.,0.);
+                if v.GetVolumeRange(&mut low,&mut high,&mut step).is_ok() && low <= 0. && high >= 0.
+                    && let Ok(db) = v.GetMasterVolumeLevel() {
+                    phone.gain = Some((db.round() as i32,high.floor().min(9.) as i32));
+                    inputs.push((name.clone(),v));
+                }
+            }
+            info.bluetooth.push(phone);
+        }
+    }
+    (info,inputs)
+}
+
+pub fn transfer(names: &[String]) -> Transfer { inspect_transfer(names).0 }
+
+/// Only invoked by an explicit gain button. No master, session mute or microphone writes.
+pub fn set_phone_gain(names: &[String], name: &str, db: i32) -> bool {
+    if !matches!(db, 0|3|6|9) { return false; }
+    let (info, inputs) = inspect_transfer(names);
+    let mut matches = inputs.iter().filter(|(n,_)| n == name);
+    let Some((_,input)) = matches.next() else { return false };
+    if matches.next().is_some() || !info.bluetooth.iter().any(|n| n.name == name && n.gain.is_some_and(|(_,max)| max >= db)) { return false; }
+    // SAFETY: the live, positively identified input is kept until the write returns.
+    unsafe { input.SetMasterVolumeLevel(db as f32, ptr::null()).is_ok() }
+}
+
+#[test]
+#[ignore = "requires a live Bluetooth audio source"]
+fn inspect_active_transfer() {
+    let name = std::env::var("TEST_BT_PHONE").unwrap();
+    let route = transfer(&[name]);
+    eprintln!("output={:?} receivers={} bonjour={} inputs={:?}", route.percent, route.receiver_pids.len(), route.bonjour, route.bluetooth.iter().map(|v| (v.muted,v.gain)).collect::<Vec<_>>());
+    assert_eq!(route.bluetooth.len(), 1);
+}
+
+#[test]
+fn phone_gain_requires_specific_sink_and_valid_capture_id() {
+    assert!(phone_matches("麦克风 (2- My Phone A2DP SNK)", "my phone"));
+    assert!(phone_matches("Microphone (Phone A2DP SNK)", "Phone"));
+    assert!(!phone_matches("Headset (A2DP, Phone)", "Phone"));
+    assert!(!phone_matches("Microphone (My Phone A2DP SNK)", "Phone"));
+    assert!(capture_id("test%b{12345678-1234-1234-1234-123456789abc}").is_some());
+    assert!(capture_id("test%b{123}").is_none());
+    assert!(capture_id("test%b{12345678-1234-1234-1234-123456789ab!}").is_none());
+}
+
 fn other(e: windows::core::Error) -> io::Error { io::Error::other(e) }
 
 fn container_of(endpoint: &IMMDevice) -> Option<GUID> {

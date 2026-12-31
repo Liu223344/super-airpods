@@ -154,6 +154,8 @@ pub struct Prefs {
 pub struct Live {
     pub caps: Capabilities,
     pub listening_mode: Option<ListeningMode>,
+    pub mode_hint: Option<ListeningMode>,
+    pub mode_pending: bool,
     pub left: Battery,
     pub right: Battery,
     pub case: Battery,
@@ -545,7 +547,14 @@ impl Core {
                 if let Some(m) = self.media() {
                     m.changed(a, c);
                 }
-                self.mark();
+                if c.contains(wair_core::device::Change::LISTENING_MODE) {
+                    let mut dirty = lock(&self.dirty);
+                    dirty.dirty = true;
+                    dirty.urgent = true;
+                    self.wake.notify_one();
+                } else {
+                    self.mark();
+                }
             }
             AppEvent::Nearby(NearbyEvent::CaseOpened(a)) => {
                 self.connect_on_case_open(a);
@@ -783,6 +792,8 @@ impl Core {
                 Live {
                     caps: st.capabilities(),
                     listening_mode: st.listening_mode(),
+                    mode_hint: st.pending_mode_hint(),
+                    mode_pending: !st.initial_report_done(),
                     left: b.left_battery(),
                     right: b.right_battery(),
                     case: b.case_battery(),
@@ -1536,6 +1547,7 @@ impl Core {
             rt.stop();
         }
         crate::history::flush();
+        self.shutdown_download();
         self.stop_airplay();
         wair_win::audio_sink::disconnect_all();
         // After the manager, so its last detach reached them: ducking restores the volume, the

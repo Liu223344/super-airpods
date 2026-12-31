@@ -281,6 +281,13 @@ impl DeviceState {
     pub fn setting(&self, id: u8) -> Option<u8> { Some(self.raw(id)).filter(|&v| v != NOT_REPORTED) }
 
     pub fn listening_mode(&self) -> Option<ListeningMode> { ListeningMode::from_u8(self.raw(setting::LISTENING_MODE)) }
+
+    /// For display only. Never treat a previous session as a live report or a command.
+    pub fn pending_mode_hint(&self) -> Option<ListeningMode> {
+        if self.listening_mode().is_some() || self.initial_report_done() { return None; }
+        self.previous.as_ref().and_then(|s| s.listening_mode())
+            .or_else(|| self.remembered_settings.listening_mode.and_then(ListeningMode::from_u8))
+    }
     pub fn ear_detection(&self) -> Option<bool> { self.flag(setting::EAR_DETECTION) }
     pub fn conversation_awareness(&self) -> Option<bool> { self.flag(setting::CONVERSATION_AWARENESS) }
     pub fn personalized_volume(&self) -> Option<bool> { self.flag(setting::PERSONALIZED_VOLUME) }

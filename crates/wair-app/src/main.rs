@@ -130,6 +130,7 @@ impl Page {
 struct State {
     open_settings: std::collections::HashSet<&'static str>,
     timeline: pages::Timeline,
+    transfer_checked: Option<Instant>,
     spinner_time: f64,
     snap: Snapshot,
     battery_stats: battery_details::Stats,
@@ -157,7 +158,7 @@ impl State {
         // scroll range shrinks. Swap the title, viewport and body together.
         tx.settle();
         if page == Page::History { self.timeline.reset_chart(); }
-        if page == Page::AudioSources { command(|c| c.refresh_audio_sources()); }
+        if page == Page::AudioSources { self.transfer_checked = None; command(|c| c.refresh_audio_sources()); }
         self.uninstall = Default::default();
         if self.takeover == pages::Takeover::Confirm { self.takeover = pages::Takeover::Idle; }
         self.page = page;
@@ -169,6 +170,7 @@ fn state() -> State {
         open_settings: Default::default(),
         battery_stats: Default::default(),
         timeline: pages::Timeline::default(),
+        transfer_checked: None,
         spinner_time: 0.0,
         snap: Snapshot::default(),
         page: Page::Home,
@@ -441,7 +443,12 @@ fn noise_control(s: &State, width: f32, p: &ui::Pal) -> Option<El> {
     }
     let modes = available_modes(live.caps);
     let seg = (w - 8.0) / modes.len() as f32;
-    let at = modes.iter().position(|(m, _)| Some(*m) == live.listening_mode);
+    let selected = live.listening_mode.or(live.mode_hint);
+    let at = modes.iter().position(|(m, _)| Some(*m) == selected);
+    let title = if live.listening_mode.is_some() { "nc.title" }
+        else if at.is_some() { "nc.last" }
+        else if live.mode_pending { "nc.reading" }
+        else { "nc.unknown" };
     let mut track = surface(el().key("modes").size(w, 68.0), 12.0, p);
     if let Some(i) = at {
         // The one tinted control of the view: the mode in use.
@@ -467,7 +474,7 @@ fn noise_control(s: &State, width: f32, p: &ui::Pal) -> Option<El> {
                 .wrap().align(Align::Center).w(seg - 6.0))
     });
     Some(col().key("noise").w_full().gap(7.0)
-        .child(label(&t("nc.title"), 13.0, 600.0, p.label2).px(16.0))
+        .child(label(&t(title), 13.0, 600.0, p.label2).px(16.0))
         .child(track.children(options)))
 }
 
@@ -639,6 +646,8 @@ fn demo_state() -> State {
         live: Some(Live {
             caps: model.capabilities,
             listening_mode: Some(ListeningMode::Adaptive),
+            mode_hint: None,
+            mode_pending: false,
             left: bat(85, false),
             right: bat(90, false),
             case: bat(65, true),
@@ -738,6 +747,22 @@ fn demo_state() -> State {
         Some("silent") => Some(backend::Playback::Silent),
         _ => None,
     };
+    if args.iter().any(|a| a == "--demo-transfer") {
+        let v = &mut s.snap.audio_sources;
+        v.airplay = backend::AirPlayState::Running;
+        v.route.output = "AirPods Pro".into();
+        v.route.percent = Some(35);
+        v.route.bonjour = true;
+        v.devices.push(backend::AudioSourceItem { name: "iPhone".into(), id: "demo".into(), status: backend::AudioSourceStatus::Connected });
+        v.route.bluetooth.push(wair_win::audio::PhoneLevel { name: "iPhone".into(), gain: Some((0,9)), muted: false });
+    }
+    if args.iter().any(|a| a == "--demo-download") {
+        s.snap.audio_sources.airplay = backend::AirPlayState::Downloading(63);
+    }
+    if args.iter().any(|a| a == "--demo-mode") && let Some(live) = s.snap.live.as_mut() {
+        live.mode_hint = live.listening_mode.take();
+        live.mode_pending = true;
+    }
     // A shortcut of every kind on the Hotkeys page.
     if s.page == Page::Hotkeys {
         use wair_core::settings::Shortcut;
@@ -893,6 +918,17 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if !s.snap.service.restart_pending {
         s.restart_deferred = false;
         s.restart_confirm = false;
+    }
+    if s.page == Page::AudioSources && let Some(core) = backend::get() {
+        let interval = Duration::from_secs(2);
+        let elapsed = s.transfer_checked.map_or(interval, |at| at.elapsed());
+        if elapsed >= interval {
+            s.transfer_checked = Some(Instant::now());
+            core.probe_transfer(None);
+            tx.wake_after(interval);
+        } else {
+            tx.wake_after(interval - elapsed);
+        }
     }
     let changed = s.timeline.poll_transfer(tx);
     let spinning = shown(s).is_some_and(|d| d.conn == Conn::Connecting);

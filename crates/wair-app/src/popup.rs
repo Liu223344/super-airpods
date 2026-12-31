@@ -1159,7 +1159,7 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let (enabled, selected) = if simulated {
         (crate::MODES.to_vec(), Some(crate::ListeningMode::Transparency))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
-        (crate::available_modes(live.caps), live.listening_mode)
+        (crate::available_modes(live.caps), live.listening_mode.or(live.mode_hint))
     } else {
         (Vec::new(), None)
     };

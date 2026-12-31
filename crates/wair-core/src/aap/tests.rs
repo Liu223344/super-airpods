@@ -108,6 +108,25 @@ fn settings_and_capabilities() {
 }
 
 #[test]
+fn mode_hint_never_overrides_a_report_or_changes_device_state() {
+    let mut s = state();
+    assert_eq!(s.pending_mode_hint(), None);
+    s.remembered_settings.listening_mode = Some(2);
+    assert_eq!(s.pending_mode_hint(), Some(ListeningMode::NoiseCancellation));
+    let mut prev = state();
+    prev.report_listening_mode(3, 0);
+    s.carry_over(prev);
+    assert_eq!(s.pending_mode_hint(), Some(ListeningMode::Transparency));
+    assert_eq!(s.listening_mode(), None);
+    let mut missing = s.clone();
+    missing.finish_initial_report();
+    assert_eq!(missing.pending_mode_hint(), None);
+    assert!(s.report_listening_mode(4, 1));
+    assert_eq!(s.pending_mode_hint(), None);
+    assert_eq!(s.listening_mode(), Some(ListeningMode::Adaptive));
+}
+
+#[test]
 fn listening_mode_waits_for_sent_modes() {
     let mut s = state();
     // A report with nothing sent is shown, and listening mode 4 reveals Adaptive.
