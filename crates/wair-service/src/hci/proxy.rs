@@ -836,6 +836,8 @@ impl HciProxy {
                 link.mic_streaming = false;
                 link.mic_changed_at = now;
                 link.mic_stop_sent_at = now;
+                // Closing AAP discards the mic-off notification that normally triggers recovery.
+                if link.mic_reported { core.restart_a2dp_after_mic(link); }
                 log::info!(target: "aap", "{:012X}: mic STOP before closing channel 0x{:04X}", link.address, ch.local_cid);
             }
             core.signal(link, None, 0x06, &cids(remote_cid, ch.local_cid), 0);
