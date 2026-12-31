@@ -1173,7 +1173,8 @@ impl AdaptiveDrag {
 
 fn adaptive_available(s: &PopupState, address: u64) -> bool {
     let Some(live) = s.controls.as_ref() else { return false };
-    s.live && (s.quick || live_card_up(s)) && show_controls(s, address)
+    live.listening_mode == Some(crate::ListeningMode::Adaptive)
+        && s.live && (s.quick || live_card_up(s)) && show_controls(s, address)
         && s.devices.get(s.active).is_some_and(|d| d.address == address && !needs_wear(d, Some(live)))
         && live.caps.has(wair_core::settings::Capabilities::ADAPTIVE)
 }
@@ -1212,18 +1213,15 @@ fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
 }
 
 /// The 44-point thumb travels 100 points, one point per setting.
-fn adaptive_track(level: u8, active: bool, p: &Pal) -> El {
+fn adaptive_track(level: u8, p: &Pal) -> El {
     let x = 2.0 + f32::from(level);
-    let mut track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
-        .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
-    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (119.0, &ui::NC_ANC)] {
-        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
-            .child(icon(symbol, 16.0).color(p.ink.alpha(0.29))));
-    }
+    let track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
+        .fill(p.ink.alpha(0.07))
+        .child(el().absolute(0.0, 0.0).size(x + 44.0, 42.0).radius(21.0).fill(ui::blue().alpha(0.18)));
     track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(44.0, 38.0).radius(19.0).center()
-        .fill(if active { rune::Color::WHITE } else { p.card_solid })
+        .fill(rune::Color::WHITE)
         .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
-        .child(icon(&ui::NC_ADAPTIVE, 21.0).color(if active { ui::blue() } else { p.ink.alpha(0.8) })))
+        .child(icon(&ui::NC_ADAPTIVE, 21.0).color(ui::blue())))
 }
 
 fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
@@ -1250,16 +1248,17 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let live = s.controls.as_ref().filter(|_| !simulated && s.attached.as_ref().is_some_and(|a| a.address == address));
     let locked = needs_wear(d, live);
     let (enabled, selected) = if simulated {
-        (crate::MODES.to_vec(), Some(crate::ListeningMode::Transparency))
+        let mode = if s.adaptive_drag.is_some() { crate::ListeningMode::Adaptive } else { crate::ListeningMode::Transparency };
+        (crate::MODES.to_vec(), Some(mode))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
         (crate::available_modes(live.caps), live.listening_mode)
     } else {
         (Vec::new(), None)
     };
-    let track = enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
     let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
     let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
-    let selected = if preview.is_some() { Some(crate::ListeningMode::Adaptive) } else { selected };
+    let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
+        && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
     let buttons = crate::MODES.into_iter().map(|(mode, key)| {
         let width = if track {
             match mode {
@@ -1286,16 +1285,16 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
                 }));
             })
         };
-        let adaptive = mode == crate::ListeningMode::Adaptive && allowed;
+        let adaptive = track && mode == crate::ListeningMode::Adaptive;
         let button = if adaptive && !simulated {
             button.on_drag(move |s: &mut PopupState, drag: &mut Drag, tx: &mut Tx| drag_adaptive(s, address, drag, tx))
         } else { button };
-        if track && mode == crate::ListeningMode::Adaptive {
+        if adaptive {
             let caption = match level {
-                Some(v) if on => format!("{title}  {v}%"),
+                Some(v) => format!("{title}  {v}%"),
                 _ => title,
             };
-            return button.child(adaptive_track(level.unwrap_or(50), on, p))
+            return button.child(adaptive_track(level.unwrap_or(50), p))
                 .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
         }
         button.child(el().size(42.0, 42.0).radius(21.0).center()
@@ -1467,6 +1466,12 @@ mod tests {
         let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let (x, y) = (187.5, 63.0);
+        // The right side of Transparency belongs to the slider only while expanded.
+        rt.pointer_down(132.0, y);
+        assert!(!rt.state.dragging);
+        rt.pointer_up(132.0, y);
+        rt.frame(0.01);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.02);
@@ -1489,6 +1494,15 @@ mod tests {
         rt.cancel_pointer();
         rt.frame(0.12);
         assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+        rt.pointer_down(274.0, y);
+        rt.pointer_up(274.0, y);
+        rt.frame(0.14);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
+        rt.pointer_down(132.0, y);
+        rt.pointer_up(132.0, y);
+        rt.frame(0.16);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
     }
 
