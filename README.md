@@ -155,6 +155,36 @@ Windows 的音频连接和耳机控制通道可以处于不同状态。请按首
 3. 如果应用无法启动，打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **super-airpods**（旧版为 **wair-pods**），选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
 4. 重启电脑并检查蓝牙。如果仍有异常，请记录设备管理器中的错误代码，并使用电脑厂商提供的对应型号蓝牙驱动进行修复。
 
+## CLI 与 MCP
+
+先在同一 Windows 登录会话中启动本次构建的 `wair-pods.exe`。以下命令在项目根目录执行，安装后也可以从安装目录运行 `wair-cli.exe`。
+
+```powershell
+.\target\debug\wair-cli.exe devices
+.\target\debug\wair-cli.exe connect 001122334455  # 替换成 devices 返回的地址
+.\target\debug\wair-cli.exe status
+.\target\debug\wair-cli.exe battery
+.\target\debug\wair-cli.exe mode anc              # off, transparency, adaptive, anc
+.\target\debug\wair-cli.exe disconnect
+```
+
+设备命令向标准输出写入 JSON。退出码 0 表示查询成功或请求已提交，1 表示操作失败，2 表示参数有误。连接和断开异步执行，可用 `status` 确认结果。未连接时返回 `connected: false`，电量未知时为 `null`，`batteryCached` 表示沿用上次读数。
+
+在支持 stdio 的 MCP 客户端配置中填写可执行文件的绝对路径。下面使用默认安装路径。
+
+```json
+{
+  "mcpServers": {
+    "super-airpods": {
+      "command": "C:\\Program Files\\wair-pods\\wair-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+工具包括 `list_devices`、`get_status`、`get_battery`、`connect`、`disconnect`、`set_listening_mode`。
+
 ## 从源码构建
 
 使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。打包安装程序还需要 Inno Setup 6。详细依赖见[构建说明](README.en.md#building-from-source)。
