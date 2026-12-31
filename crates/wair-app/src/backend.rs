@@ -197,6 +197,22 @@ fn pair_of_model<'a>(devices: &'a [KnownDevice], model: &AirPodsModel) -> Option
     devices.iter().filter(of_model).max_by_key(|d| d.link_up)
 }
 
+fn case_level(direct: Battery, advert: Option<PodBatteries>) -> Battery {
+    if direct.percent.is_some() { return direct; }
+    advert.map(|b| b.case).filter(|b| b.percent.is_some()).unwrap_or(direct)
+}
+
+#[test]
+fn direct_case_level_has_priority_over_checked_advert() {
+    use wair_core::device::BatteryStatus;
+    let direct = Battery::new(Some(0), BatteryStatus::Discharging);
+    let case = Battery::new(Some(43), BatteryStatus::Charging);
+    let adv = Some(PodBatteries { case, ..Default::default() });
+    assert_eq!(case_level(direct, adv), direct);
+    assert_eq!(case_level(Battery::default(), adv), case);
+    assert_eq!(case_level(Battery::default(), None), Battery::default());
+}
+
 /// Exact levels older than this give way to the clear ones.
 const EXACT_FRESH: Duration = Duration::from_secs(30);
 
@@ -561,9 +577,14 @@ impl Core {
                 self.mark();
             }
             AppEvent::Nearby(NearbyEvent::CaseUpdated(c)) => {
+                let b = c.batteries;
                 if self.limited() {
-                    let b = c.batteries;
                     crate::battery_log::record(c.address, [b.left, b.right, b.case, b.headphone]);
+                } else if c.bud_in_case && b.case.percent.is_some() {
+                    // Only the checked, address-matched advert can supplement AAP.
+                    let mut levels = [Battery::default(); 4];
+                    levels[2] = b.case;
+                    crate::battery_log::record(c.address, levels);
                 }
                 lock(&self.exact).insert(c.address, (c.batteries, Instant::now()));
                 self.case_updated(c);
@@ -787,6 +808,7 @@ impl Core {
             attached.and_then(|a| pairs.iter().find(|p| p.address == a)).map(|p| self.limited_live(&rt, p.address, p.model))
         } else {
             session.map(|s| {
+                let advert = self.exact(s.address(), Instant::now());
                 let st = s.state();
                 let b = st.battery_source();
                 Live {
@@ -796,7 +818,7 @@ impl Core {
                     mode_pending: !st.initial_report_done(),
                     left: b.left_battery(),
                     right: b.right_battery(),
-                    case: b.case_battery(),
+                    case: case_level(st.case_battery(), advert),
                     headphone: b.headphone_battery(),
                     battery_cached: st.is_carry_over() && !st.battery_reported(),
                     buds_in_case: {
@@ -998,7 +1020,7 @@ impl Core {
     }
 
     pub fn disconnect(self: &Arc<Self>, address: u64) {
-        lock(&self.manual).remove(&address);
+        self.cancel_connect(address);
         self.spawn("disconnect", move |core, rt| {
             if core.connected_pair(rt) == Some(address) && !core.disconnect_pair(rt, address) {
                 core.toast(Toast::DisconnectFailed, address);
@@ -1329,7 +1351,7 @@ impl Core {
             }
             log::info!("connect {}: the case opened (connect on case open)", wair_core::mac::format(address));
             core.mark();
-            let result = rt.connect(address, !core.limited());
+            let result = rt.connect_on_open(address, !core.limited());
             core.mark();
             log::info!("connect on case open: {result:?}");
         });

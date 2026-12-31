@@ -796,7 +796,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     ];
     out = out.child(section(s, "connection", &t("settings.connection"), &t("settings.connectionHint"), &ui::POWER, connection, p))
         .child(section(s, "appearance", &t("settings.appearance"), &t("settings.appearanceHint"), &ui::MIXER, appearance, p))
-        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service), p));
+        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service, s.spinner_time), p));
     vec![out.child(uninstall_row(s.uninstall, service.update_busy() || s.timeline.busy(), p))]
 }
 

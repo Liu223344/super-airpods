@@ -198,7 +198,7 @@ pub fn limited_note(p: &Pal) -> El {
 }
 
 /// The same actions are available on the home card and in Windows settings.
-fn update_action(service: &ServiceView) -> El {
+fn update_action(service: &ServiceView, seconds: f64) -> El {
     use UpdateStatus::*;
     let u = &service.update;
     let status = u.status;
@@ -209,6 +209,10 @@ fn update_action(service: &ServiceView) -> El {
         if percent > 0 {
             ring = ring.stroke(ui::arc(16., 13.5, -FRAC_PI_2, -FRAC_PI_2+TAU*f32::from(percent)/100.), 3., blue());
         }
+        // Keep the measured arc fixed. A separate inner arc shows activity even
+        // while waiting for the first byte or verifying the completed file.
+        let angle = (seconds.rem_euclid(1.2) / 1.2) as f32 * TAU;
+        ring = ring.stroke(ui::arc(16., 10., angle, angle + FRAC_PI_2), 1.5, blue().alpha(0.85));
         return row().key("cancel-download").center_y().gap(7.).h(38.).px(4.).radius(18.)
             .hover_fill(blue().alpha(0.08)).role("button").label(t("update.cancel"))
             .on_press(|_: &mut State| command(|c| c.cancel_download()))
@@ -216,7 +220,7 @@ fn update_action(service: &ServiceView) -> El {
             .child(rune::el().size(32.,32.).shape(ring).center()
                 .child(rune::el().size(10.,10.).radius(2.).fill(blue())));
     }
-    if service.update_busy() { return ui::small_spinner(blue()); }
+    if service.update_busy() { return ui::connection_spinner(blue(), seconds); }
     // Never send the combined update command to a legacy service.
     let legacy = available && u.progress.is_none();
     let title = t(if legacy { "update.web" } else if status == Ready { "update.install" }
@@ -241,7 +245,7 @@ fn update_description(service: &ServiceView) -> String {
     }
 }
 
-pub fn update_note(service: &ServiceView, p: &Pal) -> Option<El> {
+pub fn update_note(service: &ServiceView, p: &Pal, seconds: f64) -> Option<El> {
     if !service.update_note() { return None; }
     let link = |key: &str, words: String, press: fn(&mut State)| {
         row().key(key.to_string()).py(2.0).radius(4.0).role("link").label(words.clone())
@@ -261,15 +265,15 @@ pub fn update_note(service: &ServiceView, p: &Pal) -> Option<El> {
         .child(col().grow(1.).min_w(0.).gap(4.)
             .child(text(update_description(service)).role("status").font(TextStyle::new(14., 560.)).color(p.ink).wrap())
             .child(links))
-        .child(update_action(service)))
+        .child(update_action(service, seconds)))
 }
 
-pub fn update_rows(service: &ServiceView) -> Vec<El> {
+pub fn update_rows(service: &ServiceView, seconds: f64) -> Vec<El> {
     let desc = update_description(service);
     let title = tf("update.version", &[("version", &service.version())]);
     let version = row().key("update-version").w_full().min_h(48.).px(16.).py(11.).gap(10.).center_y()
         .child(texts(&title, (!desc.is_empty()).then_some(desc.as_str())))
-        .child(update_action(service));
+        .child(update_action(service, seconds));
     let policy = row().key("update-policy").w_full().px(16.).py(11.)
         .child(texts("Liu223344/super-airpods", Some(&t("update.splitPolicy"))));
     vec![version, policy]

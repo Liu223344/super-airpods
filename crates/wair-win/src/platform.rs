@@ -52,7 +52,7 @@ impl Platform for WinPlatform {
 
     fn safe_to_disable_hands_free(&self, address: u64) -> Option<bool> {
         if audio::stereo_endpoint_active(address).ok()? != Some(true) { return None; }
-        audio::hands_free_mic_in_use(address).ok().map(|busy| !busy)
+        audio::pair_audio_in_use(address).ok().map(|busy| !busy)
     }
 
     fn install_date(&self, address: u64) -> Option<u64> { bluetooth::install_date(address) }

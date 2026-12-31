@@ -56,8 +56,8 @@ pub trait Platform: Send + Sync + 'static {
     fn hands_free_enabled(&self, address: u64) -> Option<bool>;
     /// True only when no active render or capture session was found for this pair.
     fn audio_idle(&self, address: u64) -> bool;
-    /// Some(true) only when stereo playback is ready and the Hands-Free mic is idle.
-    /// Some(false) while recording; None when playback or the mic cannot be verified.
+    /// Some(true) only when stereo is ready and the pair has no active audio sessions.
+    /// Some(false) during playback or recording; None if verification fails.
     fn safe_to_disable_hands_free(&self, address: u64) -> Option<bool>;
     /// Install date (FILETIME) of the pair's present Windows device entry.
     fn install_date(&self, address: u64) -> Option<u64>;
@@ -1096,7 +1096,7 @@ fn hands_free_on_attach(shared: &Shared, a: u64, id: u64) {
     }
     let mut attempted = false;
     let can_apply = || {
-        if !disable { return still_wanted(); }
+        if !disable { return !session.call_audio() && shared.platform.audio_idle(a) && still_wanted(); }
         // A call may last indefinitely. Bound probes when the adapter/endpoint is missing.
         let mut unknown = 0;
         while still_wanted() {
@@ -1119,7 +1119,7 @@ fn hands_free_on_attach(shared: &Shared, a: u64, id: u64) {
             if ready.is_none() {
                 unknown += 1;
                 if unknown >= 3 {
-                    log::warn!("hands-free {}: stereo output or mic not verified; leaving Windows unchanged", mac(a));
+                    log::warn!("hands-free {}: stereo output or audio sessions not verified; leaving Windows unchanged", mac(a));
                     return false;
                 }
             }

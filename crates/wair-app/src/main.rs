@@ -574,7 +574,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
         (Page::Enhancement, ..) => content = content.children(pages::enhancement(&s.snap.mic, &p)),
         (_, Some(d), _) => {
-            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p))
+            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p, s.spinner_time))
                 .children(pages::pair_picker(&s.snap.pairs, d.address, &p)).child(device_card(s, d, &p));
             if let Some(live) = live.filter(|_| !limited) {
                 let max = popup::art_of(d.model.art) == "max";
@@ -586,7 +586,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             content = content.children(pages::more(live.filter(|_| !limited), limited, &p));
         }
         (_, None, _) => {
-            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p))
+            content = content.children(pages::adapter_note(s, &p)).children(pages::update_note(service, &p, s.spinner_time))
                 .child(no_pairs(&p)).children(pages::more(None, limited, &p));
         }
     }
@@ -693,6 +693,7 @@ fn demo_state() -> State {
     };
     let mut s = State { page, ..state_from(snap) };
     s.timeline.demo = true;
+    if args.iter().any(|a| a == "--history-detail") { s.timeline.demo_detail(); }
     if args.iter().any(|a| a == "--battery-details") {
         s.open_settings.insert("battery-details");
         let mut initial = s.snap.clone();
@@ -853,6 +854,7 @@ fn demo_service(s: &mut State, which: Option<&str>) {
             }
         }
         Some("update") => available(svc, UpdateStatus::Idle),
+        Some("checking") => svc.update.status = UpdateStatus::Checking,
         Some("downloading") => available(svc, UpdateStatus::Downloading),
         Some("ready") => available(svc, UpdateStatus::Ready),
         _ => {}
@@ -936,7 +938,13 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     let changed = s.timeline.poll_transfer(tx);
-    let spinning = shown(s).is_some_and(|d| d.conn == Conn::Connecting);
+    let update_visible = match s.page {
+        Page::Windows => s.open_settings.contains("updates"),
+        Page::Home => s.snap.service.update_note(),
+        _ => false,
+    };
+    let spinning = shown(s).is_some_and(|d| d.conn == Conn::Connecting)
+        || (update_visible && s.snap.service.update_busy());
     if spinning {
         s.spinner_time = clock;
         tx.wake_after(Duration::ZERO);

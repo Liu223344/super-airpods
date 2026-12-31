@@ -146,7 +146,7 @@ impl Platform for FakeWindows {
     fn safe_to_disable_hands_free(&self, _: u64) -> Option<bool> {
         let mut w = self.w();
         w.audio_queries += 1;
-        (!w.missing_stereo).then_some(!w.recording)
+        (!w.missing_stereo).then_some(!w.recording && !w.playing)
     }
 
     fn install_date(&self, a: u64) -> Option<u64> { self.w().install_dates.get(&a).copied() }
@@ -633,6 +633,20 @@ fn no_automatic_hands_free_change_without_a_stereo_endpoint() {
     eventually("bounded endpoint probes", || rig.windows.w().audio_queries == 3);
     assert!(rig.windows.w().hands_free.is_empty());
     assert!(rig.windows.w().hands_free_on.contains(&PRO));
+}
+
+#[test]
+fn attach_leaves_music_playing_until_the_pair_is_idle() {
+    let rig = Rig::start(|w, _| {
+        w.add(PRO, true, PRO_PID);
+        w.w().hands_free_on.insert(PRO);
+        w.w().playing = true;
+    });
+    eventually("music still active", || rig.windows.w().audio_queries >= 2);
+    assert!(rig.windows.w().hands_free.is_empty());
+    assert!(rig.windows.w().disconnects.is_empty());
+    rig.windows.w().playing = false;
+    eventually("hands-free off", || rig.windows.w().hands_free == [(PRO, false)]);
 }
 
 #[test]

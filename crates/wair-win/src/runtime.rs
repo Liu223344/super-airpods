@@ -138,7 +138,16 @@ const DROP_WINDOW: Duration = Duration::from_secs(3);
 /// A Connect right after a Disconnect waits this long for Windows to finish dropping the link.
 const DISCONNECT_WAIT: Duration = Duration::from_secs(8);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request { Manual, CaseOpen, ControlOnly }
+
 impl Parts {
+    // Only a deliberate Connect gets a short grace period for a competing audio source.
+    fn lost_after_connect(&self, address: u64, grace: Duration, up: impl Fn() -> bool) -> bool {
+        self.wait_for(address, Instant::now() + grace, || !up())
+            && !lock(&self.connects).cancelled.contains(&address)
+    }
+
     fn manager(&self) -> Option<Arc<ConnectionManager>> { self.manager.get().and_then(Weak::upgrade) }
     fn nearby(&self) -> Option<Arc<Nearby>> { self.nearby.get().and_then(Weak::upgrade) }
 
@@ -487,11 +496,15 @@ impl Runtime {
     /// the pair's nearby offer when there is one; otherwise asks Windows for the audio link (again
     /// after 6 s), then attaches. A case opening can renew the 10 s budget once. An attach the manager makes on its own counts.
     /// Without `attach` (an adapter AAP cannot use) the link alone is the goal. Blocks.
-    pub fn connect(&self, address: u64, attach: bool) -> Connected { self.request(address, attach, false) }
+    pub fn connect(&self, address: u64, attach: bool) -> Connected { self.request(address, attach, Request::Manual) }
 
-    pub fn retry_control(&self, address: u64) -> Connected { self.request(address, true, true) }
+    pub fn connect_on_open(&self, address: u64, attach: bool) -> Connected {
+        self.request(address, attach, Request::CaseOpen)
+    }
 
-    fn request(&self, address: u64, attach: bool, control_only: bool) -> Connected {
+    pub fn retry_control(&self, address: u64) -> Connected { self.request(address, true, Request::ControlOnly) }
+
+    fn request(&self, address: u64, attach: bool, request: Request) -> Connected {
         if attach && !self.manager.control_ready() { return Connected::Quiet; }
         let p = &self.parts;
         let mac = wair_core::mac::format(address);
@@ -520,9 +533,9 @@ impl Runtime {
         }
 
         let cancelled = || lock(&p.connects).cancelled.contains(&address);
-        let result = if cancelled() {
+        let mut result = if cancelled() {
             Connected::Quiet
-        } else if control_only {
+        } else if request == Request::ControlOnly {
             // A control retry must not page, cycle or disconnect the existing audio link.
             if !link_up() { Connected::Quiet }
             else if self.manager.connect(address) && link_up() { Connected::Yes }
@@ -553,6 +566,39 @@ impl Runtime {
                 Connected::Failed
             }
         };
+
+        let early_drop = matches!(result, Connected::Failed) && !link_up()
+            && lock(&p.connects).dropped.contains(&address);
+        if request == Request::Manual && (matches!(result, Connected::Yes) || early_drop) {
+            let allowed = || !cancelled() && !self.stopped.load(Ordering::SeqCst)
+                && self.manager.disconnecting() != Some(address)
+                && !self.manager.session().is_some_and(|s| s.address() != address);
+            if p.lost_after_connect(address, Duration::from_secs(1), link_up) && allowed() && !link_up() {
+                log::info!("connect {mac}: link dropped during handover; retrying once");
+                let _ = audio::connect(address);
+                let deadline = Instant::now() + Duration::from_secs(4);
+                if !p.wait_for(address, deadline, link_up) || !allowed() {
+                    result = Connected::Dropped;
+                } else if attach && !attached() && !self.manager.connect(address) {
+                    result = Connected::Failed;
+                } else {
+                    result = Connected::Yes;
+                }
+            }
+            if !allowed() {
+                result = Connected::Quiet;
+            } else if !link_up() {
+                result = Connected::Dropped;
+            } else if matches!(audio::stereo_endpoint_active(address), Ok(Some(false)))
+                && matches!(audio::pair_audio_in_use(address), Ok(false))
+                && !self.manager.session().is_some_and(|s| s.call_audio())
+                && allowed() && link_up() {
+                // A control link alone does not mean Windows has the stereo transport.
+                if let Err(e) = audio::reconnect_stereo(address) {
+                    log::info!("connect {mac}: stereo reconnect refused: {e}");
+                }
+            }
+        }
 
         let (cancelled, dropped) = {
             let mut c = lock(&p.connects);
@@ -681,6 +727,15 @@ mod tests {
         assert!(!guard.observe(Signal::Link(true), now, false));
         assert!(!guard.observe(Signal::Lid(true), now + Duration::from_secs(10), false));
         assert!(!guard.observe(Signal::Link(false), now + Duration::from_secs(11), false));
+    }
+
+    #[test]
+    fn handover_only_retries_a_lost_uncancelled_link() {
+        let p = Parts::default();
+        assert!(!p.lost_after_connect(1, Duration::ZERO, || true));
+        assert!(p.lost_after_connect(1, Duration::ZERO, || false));
+        lock(&p.connects).cancelled.insert(1);
+        assert!(!p.lost_after_connect(1, Duration::ZERO, || false));
     }
 
     #[test]
