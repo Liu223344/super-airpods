@@ -40,7 +40,7 @@ RestartApplications=no
 RestartIfNeededByRun=no
 SetupLogging=yes
 OutputDir=..\dist
-OutputBaseFilename=wair-pods-Setup
+OutputBaseFilename=super-airpods
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

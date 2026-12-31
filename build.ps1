@@ -1,4 +1,4 @@
-# Builds the native DLLs, the app and the service (Cargo), and packs them into dist\wair-pods-Setup.exe.
+# Builds the native DLLs, the app and the service (Cargo), and packs them into dist\super-airpods.exe.
 param(
     [switch]$SkipNative # never build the native DLLs (use .build\native\bin as is)
 )
@@ -120,5 +120,7 @@ if (-not $iscc) {
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed ($LASTEXITCODE)"
 }
-$setup = Get-Item (Join-Path $root 'dist\wair-pods-Setup.exe')
+$setup = Get-Item (Join-Path $root 'dist\super-airpods.exe')
+# Clients through 0.5.8 require this exact asset name and URL.
+Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $root 'dist\wair-pods-Setup.exe') -Force
 Write-Host "Built $($setup.FullName) ($($setup.Length) bytes)"

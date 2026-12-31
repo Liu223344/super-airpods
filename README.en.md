@@ -345,7 +345,7 @@ Older versions of WPods needed Windows Test Mode and Secure Boot off. This versi
 
 ## Install
 
-1. **Download** `wair-pods-Setup.exe` from the [latest release](https://github.com/Yurcek/wair-pods/releases/latest).
+1. **Download** `super-airpods.exe (0.5.8: wair-pods-Setup.exe)` from the [latest release](https://github.com/Liu223344/super-airpods/releases/latest).
 2. **Run it.** Read and accept the terms. They explain the Bluetooth adapter takeover.
 3. **Choose your options:**
    - Create a desktop shortcut (off by default).
@@ -430,7 +430,7 @@ wair-pods is a Rust workspace: `crates/wair-app` (the app, with the [Rune](https
 
 - Rust (stable, MSVC toolchain) and the Windows SDK (for the icon and version resources).
 - `cargo build` builds both programs; `cargo test` runs the tests. The native libraries the mic uses (FFmpeg, ONNX Runtime, the noise-suppression models) are built by `native\*.ps1` into `.build\native\bin`.
-- `.\build.ps1` builds everything and packs `dist\wair-pods-Setup.exe` with Inno Setup 6.
+- `.\build.ps1` builds everything and packs `dist\super-airpods.exe` with Inno Setup 6.
 
 ## License and legal
 
