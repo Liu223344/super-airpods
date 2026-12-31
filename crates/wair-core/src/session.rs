@@ -418,6 +418,15 @@ impl Session {
     /// Starts (3 attempts of 12 s each for a first reading) or stops the heart-rate stream. A stop
     /// waits for a running start, so the last call wins.
     /// Also remembered for the next attach.
+    pub fn set_head_tracking(&self, on: bool) -> bool {
+        let packet: &[u8] = if on { &aap::HEAD_TRACKING_START } else { &aap::HEAD_TRACKING_STOP };
+        let ok = self.inner.write(packet);
+        if !on && ok {
+            lock(&self.inner.state).head_pose = None;
+        }
+        ok
+    }
+
     pub fn set_heart_rate(&self, on: bool) -> Result<bool, CommandError> {
         let result = self.inner.set_heart_rate(on);
         if (matches!(result, Ok(true)) || (!on && result.is_ok()))

@@ -220,6 +220,33 @@ fn heart_rate_readings() {
 }
 
 #[test]
+fn head_tracking_pose_parsing_and_calibration() {
+    let mut frame = vec![0u8; 72];
+    frame[..4].copy_from_slice(&[0x04, 0x00, 0x04, 0x00]);
+    frame[4] = 0x17;
+    frame[8] = 0x10;
+    // o1 = 0, o2 = 8000, o3 = 0 -> pitch = 22.5 deg, yaw = 22.5 deg
+    frame[43..45].copy_from_slice(&0i16.to_le_bytes());
+    frame[45..47].copy_from_slice(&8000i16.to_le_bytes());
+    frame[47..49].copy_from_slice(&0i16.to_le_bytes());
+
+    let mut s = DeviceState::new(Capabilities::default(), Capabilities::default(), Default::default());
+    let changed = apply(&frame, &mut s, 0);
+    assert!(changed.contains(Change::HEAD_POSE));
+    let pose = s.head_pose.expect("head pose parsed");
+    assert!((pose.pitch - 22.5).abs() < 0.01);
+    assert!((pose.yaw - 22.5).abs() < 0.01);
+
+    let centered = pose.relative_to(pose);
+    assert_eq!(centered.yaw, 0.0);
+    assert_eq!(centered.pitch, 0.0);
+    assert_eq!(centered.roll, 0.0);
+
+    // Too-short packets must be ignored.
+    assert!(parse_head_pose(&frame[..40]).is_none());
+}
+
+#[test]
 fn malformed_protobuf_is_refused() {
     // Field number 0, an unterminated varint, and a length past the end.
     for bad in [&[0x00, 0x01][..], &[0x08, 0xFF], &[0x0A, 0x05, 0x01]] {
