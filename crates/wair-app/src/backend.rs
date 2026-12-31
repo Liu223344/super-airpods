@@ -24,7 +24,7 @@ use wair_core::models::{self, AirPodsModel};
 use wair_core::nearby::{CaseAdvertisement, NearbyEvent, NearbyOffer, OfferState};
 use wair_core::proximity::PodBatteries;
 use wair_core::profile::Profile;
-use wair_audio::mixer::{MixerFlow, MixerState};
+use wair_audio::mixer::{MixerFlow, MixerState, SpatialStatus};
 use wair_audio::pipeline::MicStatus;
 use wair_core::session::{Event, Session, Timings};
 use wair_core::settings::{Capabilities, HostSettings, HotkeyConfig, MicConfig, MicMode, MicSide, SettingsStore};
@@ -170,6 +170,7 @@ pub struct Live {
     pub heart_rate_on: bool,
     /// Spatial audio mode: Off, Fixed, or HeadTracked (follows the laptop).
     pub spatial_mode: SpatialMode,
+    pub spatial_status: SpatialStatus,
     /// Latest raw head-tracking pose (degrees) while `HeadTracked` is active.
     pub head_pose: Option<HeadPose>,
     /// Calibrated neutral posture (facing the laptop straight on).
@@ -540,6 +541,7 @@ impl Core {
             }
             AppEvent::Manager(ManagerEvent::Detached(a)) => {
                 lock(&self.playback).clear();
+                *lock(&self.spatial) = Default::default();
                 if let Some(m) = self.media() {
                     m.detached(a);
                 }
@@ -788,8 +790,11 @@ impl Core {
             attached.and_then(|a| pairs.iter().find(|p| p.address == a)).map(|p| self.limited_live(&rt, p.address, p.model))
         } else {
             session.map(|s| {
-                let st = s.state();
-                live_from_state(&st, &self.spatial)
+                let mut live = live_from_state(&s.state(), &self.spatial);
+                if live.spatial_mode != SpatialMode::Off {
+                    live.spatial_status = self.media().map_or(SpatialStatus::Failed, |m| m.mixer.spatial_status());
+                }
+                live
             })
         };
 
@@ -1501,15 +1506,19 @@ impl Core {
         }
     }
 
-    pub fn set_spatial_mode(self: &Arc<Self>, mode: SpatialMode) {
-        lock(&self.spatial).0 = mode;
-        let enable_tracking = mode == SpatialMode::HeadTracked;
-        self.spawn("spatial-mode", move |_core, rt| {
-            if let Some(session) = rt.manager.session() {
-                let _ = session.set_head_tracking(enable_tracking);
-            }
-        });
+    pub fn set_spatial_mode(&self, mode: SpatialMode) {
+        let Some(session) = self.session() else { return };
+        let previous = std::mem::replace(&mut lock(&self.spatial).0, mode);
+        if let Some(media) = self.media() {
+            let tracking_changed = (previous == SpatialMode::HeadTracked) != (mode == SpatialMode::HeadTracked);
+            media.spatial_changed(session.address(), tracking_changed);
+        }
         self.mark();
+    }
+
+    pub(crate) fn spatial_settings(&self) -> (SpatialMode, HeadPose) {
+        let (mode, zero, _) = *lock(&self.spatial);
+        (mode, zero)
     }
 
     pub fn calibrate_head_pose(&self) {
@@ -1520,6 +1529,9 @@ impl Core {
         sp.1 = pose;
         sp.2 = true;
         drop(sp);
+        if let Some(media) = self.media() {
+            media.spatial_changed(session.address(), false);
+        }
         self.mark();
     }
 
@@ -1568,7 +1580,8 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(Spatial
         heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
         heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
         spatial_mode,
-        head_pose: st.head_pose,
+        spatial_status: SpatialStatus::Idle,
+        head_pose: st.head_pose.filter(|_| spatial_mode == SpatialMode::HeadTracked),
         head_zero,
         head_calibrated,
         ear_detection: st.ear_detection(),

@@ -13,6 +13,19 @@ wair-pods' Rust crates
   Files:     wair-pods.exe, wair-service.exe (statically linked)
   License:   each crate's own (list and texts under "wair-pods Rust crates" below)
 
+OpenAL Soft 1.25.2
+  Files:     soft_oal.dll (unmodified Win64 library, dynamically loaded via wair_openal.dll)
+  Copyright: Chris Robinson and the OpenAL Soft contributors
+  License:   GNU Library General Public License v2 (OpenAL-COPYING.txt), PFFFT (OpenAL-LICENSE-pffft.txt)
+  Source:    https://github.com/kcat/openal-soft/tree/1.25.2 (including build instructions)
+  Data:      Default HRTF based on MIT KEMAR measurements, http://sound.media.mit.edu/resources/KEMAR.html
+
+LibrePods (AirPods tracking commands and packet recognition adapted to Rust, orientation reference)
+  Copyright: Copyright (C) 2025 LibrePods contributors
+  License:   GPL-3.0-or-later (GPL version 3 in LICENSE.txt)
+  Source:    https://github.com/librepods-org/librepods/tree/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods
+             bluetooth/AACPManager.kt, data/Packets.kt, utils/HeadOrientation.kt
+
 FFmpeg 7.1.5
   Files:     avcodec-61.dll, avutil-59.dll, swresample-5.dll
   Copyright: Copyright (c) the FFmpeg developers (https://ffmpeg.org)

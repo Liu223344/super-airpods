@@ -13,7 +13,7 @@ use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
 use wair_core::device::{HeadPose, SpatialMode};
 use wair_core::session::Session;
-use wair_audio::mixer::MixerState;
+use wair_audio::mixer::{MixerState, SpatialStatus};
 use wair_audio::models::catalog::{self, MicOption};
 use wair_audio::pipeline::MicStatus;
 use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK_PERCENT, MicMode, MicSide, StemModes};
@@ -417,16 +417,17 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
             pick_spatial_mode,
         ));
 
+    if live.spatial_mode != SpatialMode::Off {
+        let status = match live.spatial_status {
+            SpatialStatus::Idle => "spatial.idle",
+            SpatialStatus::Active => "spatial.active",
+            SpatialStatus::Unsupported => "spatial.unsupported",
+            SpatialStatus::Failed => "spatial.failed",
+        };
+        block = block.child(text(t(status)).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
+    }
     match live.spatial_mode {
-        SpatialMode::Off => {}
-        SpatialMode::Fixed => {
-            block = block.child(
-                text(t("spatial.fixedNote"))
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(p.label2)
-                    .wrap(),
-            );
-        }
+        SpatialMode::Off | SpatialMode::Fixed => {}
         SpatialMode::HeadTracked => {
             let rel: Option<HeadPose> = live.head_pose.map(|raw| raw.relative_to(live.head_zero));
             let (status_line, dot_x, dot_y, has_pose) = match rel {

@@ -19,6 +19,7 @@ fn outbound_packets() {
     assert_eq!(hr[13], 0x05);
     assert_eq!(hr[19], 0x54);
     assert_eq!(hr[25..], 1_000_000u32.to_le_bytes());
+    assert_eq!(HEAD_TRACKING_STOP, heart_rate_stream(0x7E, 0x4E, 0).as_slice());
     assert!(is_setting(&setting(0x0A, 1, 0)));
     assert!(!is_setting(&REQUEST_KEYS));
     assert!(is_valid_stem_modes(0x06));
@@ -221,10 +222,11 @@ fn heart_rate_readings() {
 
 #[test]
 fn head_tracking_pose_parsing_and_calibration() {
-    let mut frame = vec![0u8; 72];
+    let mut frame = vec![0u8; 80];
     frame[..4].copy_from_slice(&[0x04, 0x00, 0x04, 0x00]);
     frame[4] = 0x17;
     frame[8] = 0x10;
+    frame[10] = 0x44;
     // o1 = 0, o2 = 8000, o3 = 0 -> pitch = 22.5 deg, yaw = 22.5 deg
     frame[43..45].copy_from_slice(&0i16.to_le_bytes());
     frame[45..47].copy_from_slice(&8000i16.to_le_bytes());
@@ -242,8 +244,18 @@ fn head_tracking_pose_parsing_and_calibration() {
     assert_eq!(centered.pitch, 0.0);
     assert_eq!(centered.roll, 0.0);
 
-    // Too-short packets must be ignored.
-    assert!(parse_head_pose(&frame[..40]).is_none());
+    frame.push(0);
+    frame[10] = 0x45;
+    assert_eq!(parse_head_pose(&frame), Some(pose));
+    // An offset in the sensor's neutral position must not erase movement above 70°.
+    frame[45..47].copy_from_slice(&28000i16.to_le_bytes());
+    let neutral = parse_head_pose(&frame).unwrap();
+    frame[45..47].copy_from_slice(&32000i16.to_le_bytes());
+    let turned = parse_head_pose(&frame).unwrap().relative_to(neutral);
+    assert_eq!(turned.yaw, 11.25);
+    assert!(parse_head_pose(&frame[..60]).is_none());
+    frame[10] = 0x43;
+    assert_eq!(apply(&frame, &mut s, 0), Change::NONE);
 }
 
 #[test]

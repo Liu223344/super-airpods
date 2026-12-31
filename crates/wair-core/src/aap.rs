@@ -84,7 +84,8 @@ pub fn media_assist(record: &[u8], calls: bool, media: bool) -> Vec<u8> {
     p
 }
 
-/// AAP `0x17` command to start streaming head-tracking orientation frames (~23 Hz).
+/// LibrePods AACPManager.kt, createStartHeadTrackingPacket / createStopHeadTrackingPacket
+/// (standard pair, with the AAP header). See THIRD-PARTY-NOTICES.txt.
 pub const HEAD_TRACKING_START: [u8; 28] = [
     0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00,
     0x08, 0xA1, 0x02, 0x42, 0x0B, 0x08, 0x0E, 0x10, 0x02, 0x1A, 0x05, 0x01,
@@ -92,10 +93,10 @@ pub const HEAD_TRACKING_START: [u8; 28] = [
 ];
 
 /// AAP `0x17` command to stop streaming head-tracking orientation frames.
-pub const HEAD_TRACKING_STOP: [u8; 28] = [
-    0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00,
-    0x08, 0xA1, 0x02, 0x42, 0x0B, 0x08, 0x0E, 0x10, 0x00, 0x1A, 0x05, 0x01,
-    0x00, 0x00, 0x00, 0x00,
+pub const HEAD_TRACKING_STOP: [u8; 29] = [
+    0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x11, 0x00,
+    0x08, 0x7E, 0x10, 0x02, 0x42, 0x0B, 0x08, 0x4E, 0x10, 0x02, 0x1A, 0x05,
+    0x01, 0x00, 0x00, 0x00, 0x00,
 ];
 
 pub fn heart_rate_stream(sequence: u8, service: u8, period_us: u32) -> Vec<u8> {
@@ -330,17 +331,21 @@ fn apply_head_pose(p: &[u8], state: &mut DeviceState) -> Change {
 }
 
 /// Parses raw orientation axes (`o1`, `o2`, `o3` at offsets 43, 45, 47) from an AAP `0x17` motion
-/// frame into clamped Euler degrees (`yaw`, `pitch`, `roll`).
+/// frame into degrees. Keep the full sensor range until HeadPose::relative_to subtracts
+/// the neutral orientation, equivalent to subtracting the raw offsets before conversion.
+/// Pitch and yaw follow LibrePods HeadOrientation.kt (see THIRD-PARTY-NOTICES.txt).
+/// Only these two axes drive the OpenAL listener.
 pub fn parse_head_pose(p: &[u8]) -> Option<HeadPose> {
-    if p.len() < 70 || !has_header(p) || opcode(p) != 0x17 || p[8] != 0x10 {
+    // LibrePods Packets.kt isHeadTrackingData: 0x17 also carries heart rate and other logs.
+    if p.len() <= 60 || !p.starts_with(&HEAD_TRACKING_START[..10]) || !matches!(&p[10..12], [0x44 | 0x45, 0]) {
         return None;
     }
     let read_i16 = |off: usize| -> i16 { i16::from_le_bytes([p[off], p[off + 1]]) };
     let o1 = f32::from(read_i16(43));
     let o2 = f32::from(read_i16(45));
     let o3 = f32::from(read_i16(47));
-    let pitch = (((o2 + o3) / (2.0 * 32000.0)) * 180.0).clamp(-90.0, 90.0);
-    let yaw = (((o2 - o3) / (2.0 * 32000.0)) * 180.0).clamp(-70.0, 70.0);
+    let pitch = (o2 + o3) / 2.0 / 32000.0 * 180.0;
+    let yaw = (o2 - o3) / 2.0 / 32000.0 * 180.0;
     let roll = ((o1 / 32000.0) * 180.0).clamp(-90.0, 90.0);
     Some(HeadPose { yaw, pitch, roll })
 }

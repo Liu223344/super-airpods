@@ -18,18 +18,21 @@ mod engine;
 mod fifo;
 mod format;
 mod loopback;
+mod spatial;
 
 use std::collections::HashSet;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 
+use wair_core::device::HeadPose;
 use wair_core::profile::Profile;
 use wair_core::settings::MixerConfig;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::core::{GUID, HRESULT, Result};
 
 pub use loopback::{LOOPBACK_RATE, Loopback};
+pub use spatial::SpatialStatus;
 
 pub(crate) use engine::use_performance_cores;
 
@@ -211,7 +214,11 @@ impl Mixer {
                     log::info!("mixer: source gone: {id}");
                 }
                 if let Some(s) = w.upgrade() {
-                    s.refresh();
+                    if matches!(event, EngineEvent::SpatialChanged) {
+                        (s.changed)();
+                    } else {
+                        s.refresh();
+                    }
                 }
             });
             let engine = match EngineShared::init(callback, pairs.clone(), mic.clone()) {
@@ -236,6 +243,17 @@ impl Mixer {
 
     /// Whether the engine runs (else only the list and the settings work).
     pub fn available(&self) -> bool { self.shared.engine.is_some() }
+
+    /// None bypasses OpenAL. A neutral listener gives fixed stereo speakers.
+    pub fn set_spatial_pose(&self, pose: Option<HeadPose>) {
+        if let Some(engine) = &self.shared.engine {
+            engine.set_spatial_pose(pose);
+        }
+    }
+
+    pub fn spatial_status(&self) -> SpatialStatus {
+        self.shared.engine.as_ref().map_or(SpatialStatus::Failed, |e| e.spatial_status())
+    }
 
     /// Inputs first, then outputs; in each, active endpoints first, then by name.
     pub fn devices(&self) -> Arc<[MixerDevice]> { lock(&self.shared.book).devices() }
