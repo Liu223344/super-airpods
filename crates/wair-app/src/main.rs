@@ -663,6 +663,7 @@ fn demo_state() -> State {
             hearing_aid_enabled: false,
             media_assist_media: Some(true),
             media_assist_calls: Some(false),
+            ..Live::default()
         }),
         ..Snapshot::default()
     };

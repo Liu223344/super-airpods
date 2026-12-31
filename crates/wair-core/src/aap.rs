@@ -3,7 +3,7 @@
 //!
 //! Every packet after the handshake starts `04 00 04 00`, then a little-endian u16 opcode.
 
-use crate::device::{Battery, BatteryStatus, Change, DeviceState, EarStatus, HeartRateStatus, ListeningMode};
+use crate::device::{Battery, BatteryStatus, Change, DeviceState, EarStatus, HeadPose, HeartRateStatus, ListeningMode};
 use crate::models;
 use crate::settings::{Capabilities, ProximityKeys};
 
@@ -84,6 +84,20 @@ pub fn media_assist(record: &[u8], calls: bool, media: bool) -> Vec<u8> {
     p
 }
 
+/// AAP `0x17` command to start streaming head-tracking orientation frames (~23 Hz).
+pub const HEAD_TRACKING_START: [u8; 28] = [
+    0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00,
+    0x08, 0xA1, 0x02, 0x42, 0x0B, 0x08, 0x0E, 0x10, 0x02, 0x1A, 0x05, 0x01,
+    0x40, 0x9C, 0x00, 0x00,
+];
+
+/// AAP `0x17` command to stop streaming head-tracking orientation frames.
+pub const HEAD_TRACKING_STOP: [u8; 28] = [
+    0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00,
+    0x08, 0xA1, 0x02, 0x42, 0x0B, 0x08, 0x0E, 0x10, 0x00, 0x1A, 0x05, 0x01,
+    0x00, 0x00, 0x00, 0x00,
+];
+
 pub fn heart_rate_stream(sequence: u8, service: u8, period_us: u32) -> Vec<u8> {
     let mut p = vec![
         0x04, 0x00, 0x04, 0x00, 0x17, 0x00, 0x00, 0x00, 0x10, 0x00, 0x11, 0x00,
@@ -123,7 +137,10 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
             };
             changed | state.observe(capability_of(p[6], p[7]))
         }
-        0x17 => apply_heart_rate(p, state),
+        0x17 => {
+            let hr = apply_heart_rate(p, state);
+            if hr.is_empty() { apply_head_pose(p, state) } else { hr }
+        }
         0x1D if p.len() >= 12 => apply_device_info(p, state),
         0x4B if p.len() >= 10 => {
             if state.conversation_level == Some(p[9]) {
@@ -305,6 +322,28 @@ const MAX_PROTO_LENGTH: usize = 16 * 1024;
 const MAX_PROTO_FIELDS: usize = 96;
 const MAX_PROTO_FIELD_NUMBER: u64 = 4096;
 const MAX_DEPTH: usize = 3;
+
+fn apply_head_pose(p: &[u8], state: &mut DeviceState) -> Change {
+    let Some(pose) = parse_head_pose(p) else { return Change::NONE };
+    state.head_pose = Some(pose);
+    Change::HEAD_POSE
+}
+
+/// Parses raw orientation axes (`o1`, `o2`, `o3` at offsets 43, 45, 47) from an AAP `0x17` motion
+/// frame into clamped Euler degrees (`yaw`, `pitch`, `roll`).
+pub fn parse_head_pose(p: &[u8]) -> Option<HeadPose> {
+    if p.len() < 70 || !has_header(p) || opcode(p) != 0x17 || p[8] != 0x10 {
+        return None;
+    }
+    let read_i16 = |off: usize| -> i16 { i16::from_le_bytes([p[off], p[off + 1]]) };
+    let o1 = f32::from(read_i16(43));
+    let o2 = f32::from(read_i16(45));
+    let o3 = f32::from(read_i16(47));
+    let pitch = (((o2 + o3) / (2.0 * 32000.0)) * 180.0).clamp(-90.0, 90.0);
+    let yaw = (((o2 - o3) / (2.0 * 32000.0)) * 180.0).clamp(-70.0, 70.0);
+    let roll = ((o1 / 32000.0) * 180.0).clamp(-90.0, 90.0);
+    Some(HeadPose { yaw, pitch, roll })
+}
 
 fn apply_heart_rate(p: &[u8], state: &mut DeviceState) -> Change {
     let Some((bpm, confidence)) = parse_heart_rate(p) else { return Change::NONE };

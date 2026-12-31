@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wair_core::connection::{IdleReason, KnownDevice, ManagerEvent};
-use wair_core::device::{Battery, EarStatus, ListeningMode};
+use wair_core::device::{Battery, EarStatus, HeadPose, ListeningMode, SpatialMode};
 use wair_core::glance::Glimpse;
 use wair_core::models::{self, AirPodsModel};
 use wair_core::nearby::{CaseAdvertisement, NearbyEvent, NearbyOffer, OfferState};
@@ -168,6 +168,14 @@ pub struct Live {
     pub heart_rate: Option<u8>,
     /// Heart rate is switched on (starting, streaming or waiting for a reading).
     pub heart_rate_on: bool,
+    /// Spatial audio mode: Off, Fixed, or HeadTracked (follows the laptop).
+    pub spatial_mode: SpatialMode,
+    /// Latest raw head-tracking pose (degrees) while `HeadTracked` is active.
+    pub head_pose: Option<HeadPose>,
+    /// Calibrated neutral posture (facing the laptop straight on).
+    pub head_zero: HeadPose,
+    /// Whether the user has calibrated a neutral sitting posture in this session.
+    pub head_calibrated: bool,
     pub ear_detection: Option<bool>,
     pub conversation_awareness: Option<bool>,
     pub personalized_volume: Option<bool>,
@@ -345,6 +353,7 @@ pub struct Core {
     manual: Mutex<HashMap<u64, Instant>>,
     playback: Mutex<playback::Check>,
     audio_sources: Mutex<AudioSourcesView>,
+    spatial: Mutex<(SpatialMode, HeadPose, bool)>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -441,6 +450,7 @@ pub fn start() -> io::Result<String> {
         manual: Mutex::default(),
         playback: Mutex::default(),
         audio_sources: Mutex::default(),
+        spatial: Mutex::new((SpatialMode::Off, HeadPose::default(), false)),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -779,38 +789,7 @@ impl Core {
         } else {
             session.map(|s| {
                 let st = s.state();
-                let b = st.battery_source();
-                Live {
-                    caps: st.capabilities(),
-                    listening_mode: st.listening_mode(),
-                    left: b.left_battery(),
-                    right: b.right_battery(),
-                    case: b.case_battery(),
-                    headphone: b.headphone_battery(),
-                    battery_cached: st.is_carry_over() && !st.battery_reported(),
-                    buds_in_case: {
-                        let ear = st.ear_source();
-                        ear.primary_ear == Some(EarStatus::InCase) && ear.secondary_ear == Some(EarStatus::InCase)
-                    },
-                    left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
-                    right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
-                    heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
-                    heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
-                    ear_detection: st.ear_detection(),
-                    conversation_awareness: st.conversation_awareness(),
-                    personalized_volume: st.personalized_volume(),
-                    one_bud_anc: st.one_bud_anc(),
-                    allow_off: st.allow_off(),
-                    mic_side: st.mic_side(),
-                    press_speed: st.press_speed(),
-                    hold_duration: st.hold_duration(),
-                    tone_volume: st.tone_volume(),
-                    stem_modes: st.stem_modes(),
-                    hearing_aid_enrolled: st.hearing_aid_enrolled(),
-                    hearing_aid_enabled: st.hearing_aid_enabled(),
-                    media_assist_media: st.media_assist_media(),
-                    media_assist_calls: st.media_assist_calls(),
-                }
+                live_from_state(&st, &self.spatial)
             })
         };
 
@@ -1522,6 +1501,28 @@ impl Core {
         }
     }
 
+    pub fn set_spatial_mode(self: &Arc<Self>, mode: SpatialMode) {
+        lock(&self.spatial).0 = mode;
+        let enable_tracking = mode == SpatialMode::HeadTracked;
+        self.spawn("spatial-mode", move |_core, rt| {
+            if let Some(session) = rt.manager.session() {
+                let _ = session.set_head_tracking(enable_tracking);
+            }
+        });
+        self.mark();
+    }
+
+    pub fn calibrate_head_pose(&self) {
+        let Some(session) = self.session() else { return };
+        let pose = { session.state().head_pose };
+        let Some(pose) = pose else { return };
+        let mut sp = lock(&self.spatial);
+        sp.1 = pose;
+        sp.2 = true;
+        drop(sp);
+        self.mark();
+    }
+
     pub fn stop(&self) {
         lock(&self.dirty).stopped = true;
         self.wake.notify_all();
@@ -1544,5 +1545,61 @@ impl Core {
         if let Some(m) = media {
             m.stop();
         }
+    }
+}
+
+fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(SpatialMode, HeadPose, bool)>) -> Live {
+    let (spatial_mode, head_zero, head_calibrated) = *lock(spatial);
+    let b = st.battery_source();
+    Live {
+        caps: st.capabilities(),
+        listening_mode: st.listening_mode(),
+        left: b.left_battery(),
+        right: b.right_battery(),
+        case: b.case_battery(),
+        headphone: b.headphone_battery(),
+        battery_cached: st.is_carry_over() && !st.battery_reported(),
+        buds_in_case: {
+            let ear = st.ear_source();
+            ear.primary_ear == Some(EarStatus::InCase) && ear.secondary_ear == Some(EarStatus::InCase)
+        },
+        left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
+        right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
+        heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
+        heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
+        spatial_mode,
+        head_pose: st.head_pose,
+        head_zero,
+        head_calibrated,
+        ear_detection: st.ear_detection(),
+        conversation_awareness: st.conversation_awareness(),
+        personalized_volume: st.personalized_volume(),
+        one_bud_anc: st.one_bud_anc(),
+        allow_off: st.allow_off(),
+        mic_side: st.mic_side(),
+        press_speed: st.press_speed(),
+        hold_duration: st.hold_duration(),
+        tone_volume: st.tone_volume(),
+        stem_modes: st.stem_modes(),
+        hearing_aid_enrolled: st.hearing_aid_enrolled(),
+        hearing_aid_enabled: st.hearing_aid_enabled(),
+        media_assist_media: st.media_assist_media(),
+        media_assist_calls: st.media_assist_calls(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wair_core::device::DeviceState;
+
+    #[test]
+    fn live_snapshot_does_not_deadlock_with_default_spatial_state() {
+        let st = DeviceState::new(Capabilities::default(), Capabilities::default(), Default::default());
+        let spatial = Mutex::new((SpatialMode::Off, HeadPose::default(), false));
+        let live = live_from_state(&st, &spatial);
+        assert_eq!(live.spatial_mode, SpatialMode::Off);
+        assert_eq!(live.head_pose, None);
+        assert!(!live.head_calibrated);
     }
 }
