@@ -1220,21 +1220,23 @@ fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
     }));
 }
 
+const MODE_DIAMETER: f32 = 42.0;
+
 fn adaptive_track(level: u8, width: f32, p: &Pal) -> El {
-    let x = 2.0 + (width - 42.0) * f32::from(level) / 100.0;
-    let mut track = el().key("adaptive-track").size(width, 42.0).radius(21.0)
+    let radius = MODE_DIAMETER / 2.0;
+    let x = (width - MODE_DIAMETER) * f32::from(level) / 100.0;
+    let mut track = el().key("adaptive-track").size(width, MODE_DIAMETER).radius(radius)
         .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
-    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (width - 29.0, &ui::NC_ANC)] {
-        let gap = (left + 8.0 - (x + 19.0)).abs() - 27.0;
+    for (left, symbol) in [(radius - 8.0, &ui::NC_TRANSPARENCY), (width - radius - 8.0, &ui::NC_ANC)] {
+        let gap = (left + 8.0 - (x + radius)).abs() - (radius + 8.0);
         let opacity = 0.29 * (gap / 6.0).clamp(0.0, 1.0);
-        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
+        track = track.child(el().absolute(left, radius - 8.0).size(16.0, 16.0)
             .child(icon(symbol, 16.0).color(p.ink.alpha(opacity))));
     }
-    track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(38.0, 38.0).radius(19.0).center()
+    track.child(el().key("adaptive-thumb").absolute(x, 0.0).size(MODE_DIAMETER, MODE_DIAMETER).radius(radius).center()
         .fill(p.card_solid)
-        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
         // Match the selected mode button over an opaque base so the rail does not bleed through.
-        .child(el().size(38.0, 38.0).radius(19.0).center().fill(ui::blue().alpha(0.16))
+        .child(el().size(MODE_DIAMETER, MODE_DIAMETER).radius(radius).center().fill(ui::blue().alpha(0.16))
             .child(icon(&ui::NC_ADAPTIVE, 20.0).color(ui::blue()))))
 }
 
@@ -1273,10 +1275,9 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
     let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
         && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
-    const BUTTON: f32 = 42.0;
     let width = ART_W / enabled.len() as f32;
     // Keep equal columns. Only the rail extends into the gaps between circles.
-    let rail_w = (2.0 * width - BUTTON).min(128.0);
+    let rail_w = (2.0 * width - MODE_DIAMETER).min(128.0);
     let buttons = enabled.into_iter().map(|(mode, key)| {
         let on = selected == Some(mode);
         let title = t(key);
@@ -1303,19 +1304,19 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
                 Some(v) => format!("{title} {v}%"),
                 _ => title,
             };
-            return button.child(el().size(width, BUTTON)
+            return button.child(el().size(width, MODE_DIAMETER)
                     .child(adaptive_track(level.unwrap_or(50), rail_w, p).absolute((width - rail_w) / 2.0, 0.0)))
                 .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
         }
-        button.child(el().size(BUTTON, BUTTON).radius(BUTTON / 2.0).center()
+        button.child(el().size(MODE_DIAMETER, MODE_DIAMETER).radius(MODE_DIAMETER / 2.0).center()
                 .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
     let mut modes = row().key("listening").w(ART_W).center();
     if track {
-        modes = modes.child(el().key("mode-rail").absolute(ART_W - 2.5 * width - BUTTON / 2.0, 0.0)
-            .size(2.0 * width + BUTTON, BUTTON).radius(BUTTON / 2.0).fill(p.subtle));
+        modes = modes.child(el().key("mode-rail").absolute(ART_W - 2.5 * width - MODE_DIAMETER / 2.0, 0.0)
+            .size(2.0 * width + MODE_DIAMETER, MODE_DIAMETER).radius(MODE_DIAMETER / 2.0).fill(p.subtle));
     }
     let modes = modes.children(buttons);
     if locked {
@@ -1386,6 +1387,13 @@ fn failed(p: &Pal, linked: bool) -> El {
 
 pub type Scene = (&'static str, fn(&mut PopupState));
 
+fn adaptive_scene(s: &mut PopupState, level: u8) {
+    still(s, Demo::Nearby);
+    s.quick = true;
+    s.view = View::Connected;
+    s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(level) });
+}
+
 /// A demo's first state for a still picture (the README's): without the "simulated batteries" note.
 fn still(s: &mut PopupState, demo: Demo) {
     apply(s, demo);
@@ -1424,12 +1432,9 @@ pub const SCENES: &[Scene] = &[
         s.view = View::Connected;
         s.motion = CardMotion { from: Pose::OPEN, pose: Pose::OPEN, moving: true, tray_exit: true, ..Default::default() };
     }),
-    ("quick-adaptive", |s| {
-        still(s, Demo::Nearby);
-        s.quick = true;
-        s.view = View::Connected;
-        s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(67) });
-    }),
+    ("quick-adaptive", |s| adaptive_scene(s, 67)),
+    ("quick-adaptive-min", |s| adaptive_scene(s, 0)),
+    ("quick-adaptive-max", |s| adaptive_scene(s, 100)),
     ("quick", |s| { still(s, Demo::Nearby); s.quick = true; s.view = View::Connected; }),
     ("connected", |s| { still(s, Demo::Nearby); s.view = View::Connected; }),
     ("failed", |s| { still(s, Demo::Fails); s.view = View::Failed; }),
