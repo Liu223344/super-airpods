@@ -14,10 +14,11 @@
 //! post to the feeding thread and mark the snapshot, never call back into the pipeline.
 
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use wair_audio::codec::voice_encoder::{self, OpenLoopback};
 use wair_audio::media::ducker::ConversationDucker;
@@ -31,6 +32,7 @@ use wair_core::session::Event;
 use wair_core::settings::{HostSettings, MicConfig};
 use wair_win::bluetooth::ContainerGuid;
 use wair_win::pipe::Pipe;
+use wair_win::spatial_pose::Endpoint;
 
 use crate::backend::{self, Toast};
 
@@ -172,6 +174,8 @@ pub struct Media {
     pub keep_alive_failures: Arc<AtomicU32>,
     /// The mic stages loading, for the mic pages' spinners.
     mic_loading: Arc<Mutex<MicLoading>>,
+    /// The Equalizer APO effect reported rendering since the last pose refresh.
+    apo_active: AtomicBool,
     tx: Sender<Feed>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -209,6 +213,7 @@ impl Media {
             keep_alive,
             keep_alive_failures: failures,
             mic_loading,
+            apo_active: AtomicBool::new(false),
             tx,
             worker: Mutex::new(None),
         });
@@ -264,6 +269,9 @@ impl Media {
 
     pub fn mic_loading(&self) -> MicLoading { lock(&self.mic_loading).clone() }
 
+    /// Whether the Equalizer APO effect on the pair is rendering (updated by the feeding thread).
+    pub fn apo_active(&self) -> bool { self.apo_active.load(Ordering::Acquire) }
+
     /// Sends the mic's STOP before an intentional detach and waits for it: AirPods cut off
     /// mid-stream may reconnect on their own.
     pub fn stop_mic_stream(&self) {
@@ -285,7 +293,22 @@ impl Media {
         let mut fed: Option<u64> = None;
         // Limited mode's pair, fed to the mixer and the keep-alive only.
         let mut linked: Option<u64> = None;
-        while let Ok(f) = rx.recv() {
+        // The Equalizer APO effect on the attached pair, if the user set it up. Owned here so
+        // the mapping drops (and the effect lets audio pass) on this thread.
+        let mut spatial = Endpoint::default();
+        // How long the app waits for head motion before refreshing the effect's pose.
+        const POSE_TICK: Duration = Duration::from_millis(500);
+        loop {
+            let f = match rx.recv_timeout(POSE_TICK) {
+                Ok(f) => f,
+                Err(RecvTimeoutError::Timeout) => {
+                    // Fixed mode sends no head motion: keep the effect's pose fresh and tell
+                    // it when the pair stops being the pair Windows renders to.
+                    if let Some(a) = fed { self.spatial_tick(a, &mut spatial, None); }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             match f {
                 Feed::Attached(a) => self.feed_attached(a, &mut fed),
                 Feed::Resync => {
@@ -298,6 +321,8 @@ impl Media {
                     if fed == Some(a) {
                         fed = None;
                         self.mixer.set_spatial_pose(None);
+                        self.apo_active.store(false, Ordering::Release);
+                        spatial = Endpoint::default();
                     }
                     // Waits for the mic thread to reset, so the next attach starts clean.
                     self.mic.detached(a);
@@ -314,10 +339,10 @@ impl Media {
                     let Some(session) = core.session().filter(|s| s.address() == address) else { continue };
                     let (mode, zero) = core.spatial_settings();
                     let raw = session.state().head_pose;
-                    self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
                     if update_sensor {
                         session.set_head_tracking(mode == SpatialMode::HeadTracked);
                     }
+                    self.spatial_tick(address, &mut spatial, Some(listener_pose(mode, raw, zero)));
                 }
                 Feed::Changed(a, change) => {
                     if fed != Some(a) {
@@ -364,6 +389,28 @@ impl Media {
                 Feed::Stop => return,
             }
         }
+    }
+
+    /// Hands the listener pose to the Equalizer APO effect on the pair, which then renders every
+    /// stereo stream Windows sends there. Only when it reports rendering does the mixer stop its
+    /// own HRTF, so a missing effect falls back to the mixer and nothing is processed twice.
+    /// `pose`: None keeps the last mode and pose (the periodic refresh).
+    fn spatial_tick(&self, address: u64, spatial: &mut Endpoint, pose: Option<Option<HeadPose>>) {
+        let Some(core) = backend::get() else { return };
+        let Some(session) = core.session().filter(|s| s.address() == address) else { return };
+        let pose = pose.unwrap_or_else(|| {
+            let (mode, zero) = core.spatial_settings();
+            listener_pose(mode, session.state().head_pose, zero)
+        });
+        if !pose.is_some_and(|p| spatial.ready(address) && spatial.publish(p)) {
+            self.apo_active.store(false, Ordering::Release);
+            // Off, not set up, or not rendering: the mixer's own HRTF takes over.
+            *spatial = Endpoint::default();
+            self.mixer.set_spatial_pose(pose);
+            return;
+        }
+        self.apo_active.store(true, Ordering::Release);
+        self.mixer.set_spatial_pose(None);
     }
 
     fn feed_attached(&self, address: u64, fed: &mut Option<u64>) {

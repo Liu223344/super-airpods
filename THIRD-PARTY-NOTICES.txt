@@ -19,6 +19,22 @@ OpenAL Soft 1.25.2
   License:   GNU Library General Public License v2 (OpenAL-COPYING.txt), PFFFT (OpenAL-LICENSE-pffft.txt)
   Source:    https://github.com/kcat/openal-soft/tree/1.25.2 (including build instructions)
   Data:      Default HRTF based on MIT KEMAR measurements, http://sound.media.mit.edu/resources/KEMAR.html
+  Use:       All spatial rendering (virtual speakers, HRTF, interpolation, mixing). WPods only feeds
+             OpenAL Soft a listener orientation; it contains no spatial audio algorithm of its own.
+             The same adapter serves the app's mixer (wair_openal.dll) and the Equalizer APO plugin
+             below (wair_spatial_vst.dll), which loads wair_openal.dll from its own folder.
+
+Equalizer APO 1.4 (VST2 host integration; not shipped)
+  Files:     wair_spatial_vst.dll (WPods' own VST2 effect, loaded by the user's Equalizer APO install);
+             aeffectx.h (build-time header only, not distributed)
+  Copyright: Copyright 2015-2024 Jonas Thedering and Equalizer APO contributors
+  License:   GPL-2.0 (Equalizer APO itself, https://github.com/equalizerapo/equalizerapo);
+             aeffectx.h is Equalizer APO's copy of the LMMS VeSTige header (GPL-2.0-or-later)
+  Source:    https://github.com/mirror/equalizerapo/tree/53d885f7f1a097b457e17a5206b7d60f647877a8
+             (helpers/aeffectx.h, SHA-256 3296A5264F60B51C7A712C6C5A9F3B05BFF39250A941CA0AD44BDB06A2483C23)
+  Use:       Only the VST2 plugin ABI (AEffect struct and opcodes) and the documented host call
+             order were referenced. No Equalizer APO source code is compiled into WPods; Equalizer
+             APO is a separate program the user installs under its own license.
 
 LibrePods (AirPods tracking commands and packet recognition adapted to Rust, orientation reference)
   Copyright: Copyright (C) 2025 LibrePods contributors

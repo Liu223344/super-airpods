@@ -1,5 +1,5 @@
 // OpenAL Soft owns the virtual speakers, HRTFs, interpolation and mixing. Its loopback
-// device renders synchronously into the existing WASAPI stream on the mixer thread.
+// device renders synchronously for either the mixer or the endpoint plugin.
 #define AL_ALEXT_PROTOTYPES
 #include <AL/alext.h>
 #include <DirectXMath.h>
@@ -8,6 +8,18 @@
 #include <new>
 
 namespace {
+// Hosts may create, render and destroy an effect on different threads. Never leave
+// our context installed on a host thread, even if initialization fails.
+struct BoundContext {
+    ALCcontext* previous = alcGetThreadContext();
+    bool bound;
+
+    explicit BoundContext(ALCcontext* context) : bound(alcSetThreadContext(context) == ALC_TRUE) {}
+    ~BoundContext() {
+        if (bound) alcSetThreadContext(previous);
+    }
+};
+
 struct Channel {
     const float* samples = nullptr;
     int remaining = 0;
@@ -39,10 +51,12 @@ struct Renderer {
 
     ~Renderer() {
         if (context) {
-            if (alcGetThreadContext() == context) {
-                alDeleteSources(2, sources);
-                alDeleteBuffers(2, buffers);
-                alcSetThreadContext(nullptr);
+            {
+                BoundContext current(context);
+                if (current.bound) {
+                    alDeleteSources(2, sources);
+                    alDeleteBuffers(2, buffers);
+                }
             }
             alcDestroyContext(context);
         }
@@ -50,12 +64,14 @@ struct Renderer {
     }
 
     bool init(int rate) {
-        if (!device || alcGetThreadContext()) return false;
+        if (!device) return false;
         const ALCint attrs[] = {ALC_FORMAT_CHANNELS_SOFT, ALC_STEREO_SOFT,
                                 ALC_FORMAT_TYPE_SOFT, ALC_FLOAT_SOFT, ALC_FREQUENCY, rate,
-                                ALC_HRTF_SOFT, ALC_TRUE, ALC_OUTPUT_LIMITER_SOFT, ALC_FALSE, 0};
+                                ALC_HRTF_SOFT, ALC_TRUE, ALC_OUTPUT_LIMITER_SOFT, ALC_TRUE, 0};
         context = alcCreateContext(device, attrs);
-        if (!context || !alcSetThreadContext(context)) return false;
+        if (!context) return false;
+        BoundContext current(context);
+        if (!current.bound) return false;
         ALCint hrtf = ALC_FALSE;
         alcGetIntegerv(device, ALC_HRTF_SOFT, 1, &hrtf);
         auto callback = reinterpret_cast<LPALBUFFERCALLBACKSOFT>(alGetProcAddress("alBufferCallbackSOFT"));
@@ -90,6 +106,9 @@ extern "C" __declspec(dllexport) void wair_openal_destroy(Renderer* renderer) {
 extern "C" __declspec(dllexport) int wair_openal_render(Renderer* renderer, const float* input,
                                                        float* output, int frames, float yaw, float pitch) {
     using namespace DirectX;
+    if (!renderer || !input || !output || frames <= 0) return false;
+    BoundContext current(renderer->context);
+    if (!current.bound) return false;
     // AirPods: positive yaw to the right. OpenAL: +Y up, -Z forward.
     const auto rotation = XMMatrixRotationRollPitchYaw(XMConvertToRadians(pitch), -XMConvertToRadians(yaw), 0);
     XMFLOAT3 orientation[2];

@@ -13,6 +13,8 @@ use crate::models::catalog;
 pub enum SpatialStatus {
     #[default]
     Idle,
+    /// The Equalizer APO effect on the endpoint renders every stream to the pair.
+    SystemActive,
     Active,
     Unsupported,
     Failed,

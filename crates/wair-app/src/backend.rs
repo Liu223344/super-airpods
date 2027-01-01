@@ -834,7 +834,11 @@ impl Core {
                 let advert = self.exact(s.address(), Instant::now());
                 let mut live = live_from_state(&s.state(), &self.spatial, advert);
                 if live.spatial_mode != SpatialMode::Off {
-                    live.spatial_status = self.media().map_or(SpatialStatus::Failed, |m| m.mixer.spatial_status());
+                    live.spatial_status = match self.media() {
+                        Some(m) if m.apo_active() => SpatialStatus::SystemActive,
+                        Some(m) => m.mixer.spatial_status(),
+                        None => SpatialStatus::Failed,
+                    };
                 }
                 live
             })

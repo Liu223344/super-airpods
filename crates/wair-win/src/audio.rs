@@ -6,12 +6,12 @@
 use std::io;
 use std::ptr;
 
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AudioSessionStateActive, DEVICE_STATE, DEVICE_STATE_ACTIVE,
     DEVICE_STATE_UNPLUGGED, IAudioClient, IAudioSessionManager2, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eAll,
-    eCapture, eConsole, eRender,
+    eCapture, eConsole, eRender, PKEY_AudioEndpoint_GUID, PKEY_AudioEngine_DeviceFormat,
 };
 use windows::Win32::Media::KernelStreaming::{
     IKsControl, KSIDENTIFIER, KSIDENTIFIER_0_0, KSPROPERTY_BTAUDIO, KSPROPERTY_ONESHOT_DISCONNECT, KSPROPERTY_ONESHOT_RECONNECT,
@@ -19,7 +19,7 @@ use windows::Win32::Media::KernelStreaming::{
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
-use windows::Win32::System::Variant::VT_CLSID;
+use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR};
 use windows::core::{GUID, HRESULT, PCWSTR};
 
 use crate::{bluetooth, com, wide};
@@ -162,11 +162,12 @@ fn stop_verified_receiver(pid: u32, paths: &[std::path::PathBuf]) -> bool {
     ok
 }
 
-fn friendly(device: &IMMDevice) -> Option<String> {
-    use windows::Win32::{Devices::FunctionDiscovery::PKEY_Device_FriendlyName, System::Variant::VT_LPWSTR};
-    // SAFETY: copy the name before releasing the owning variant.
+fn friendly(device: &IMMDevice) -> Option<String> { string_property(device, &PKEY_Device_FriendlyName) }
+
+fn string_property(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
+    // SAFETY: copy the string before releasing the owning variant.
     unsafe {
-        let mut value = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let mut value = device.OpenPropertyStore(STGM_READ).ok()?.GetValue(key).ok()?;
         let inner = &value.Anonymous.Anonymous;
         let name = if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
             inner.Anonymous.pwszVal.to_string().ok()
@@ -473,6 +474,49 @@ fn filter_of(endpoint: &IMMDevice) -> Option<String> {
         let filter = id.to_string().ok();
         CoTaskMemFree(Some(id.0.cast()));
         filter.filter(|s| !s.is_empty())
+    }
+}
+
+/// The exact endpoint identifier Equalizer APO reads. A browser can explicitly
+/// target the pair even when another device is the Windows default.
+pub(crate) fn stereo_render_guid(address: u64) -> Option<GUID> {
+    let target = bluetooth::container_guid(address).filter(|id| *id != GUID::zeroed())?;
+    let devices = enumerator().ok()?;
+    let mut found = None;
+    // SAFETY: the collection holds active render devices on this COM thread.
+    unsafe {
+        let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        for i in 0..endpoints.GetCount().ok()? {
+            let Ok(endpoint) = endpoints.Item(i) else { continue };
+            if container_of(&endpoint) != Some(target) || !stereo_format(&endpoint) { continue; }
+            let Some(filter) = filter_of(&endpoint) else { return None };
+            if filter.to_ascii_lowercase().contains(r"\\?\bthhfenum") { continue; }
+            let id = string_property(&endpoint, &PKEY_AudioEndpoint_GUID)?;
+            let guid = GUID::try_from(id.strip_prefix('{')?.strip_suffix('}')?).ok()?;
+            if guid == GUID::zeroed() || found.is_some() { return None; }
+            found = Some(guid);
+        }
+    }
+    found
+}
+
+fn stereo_format(endpoint: &IMMDevice) -> bool {
+    // SAFETY: validate the variant and the WAVEFORMATEX header before reading
+    // the property. This does not open a stream or start the audio engine.
+    unsafe {
+        let Ok(mut value) = endpoint.OpenPropertyStore(STGM_READ).and_then(|p| p.GetValue(&PKEY_AudioEngine_DeviceFormat)) else {
+            return false;
+        };
+        let inner = &value.Anonymous.Anonymous;
+        let stereo = inner.vt == VT_BLOB && {
+            let blob = inner.Anonymous.blob;
+            !blob.pBlobData.is_null() && blob.cbSize as usize >= size_of::<WAVEFORMATEX>() && {
+                let format = blob.pBlobData.cast::<WAVEFORMATEX>().read_unaligned();
+                format.nChannels == 2 && format.nSamplesPerSec >= 32_000
+            }
+        };
+        let _ = PropVariantClear(&mut value);
+        stereo
     }
 }
 

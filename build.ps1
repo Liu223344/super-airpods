@@ -30,7 +30,7 @@ if ($Matches[1] -ne $Version) {
 $nativeBin = Join-Path $build 'native\bin'
 # Loaded at run time from the exe's folder (wair-audio: models\catalog.rs app_dir, codec\ffmpeg.rs).
 $dlls = 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'onnxruntime.dll', 'deepfilter.dll', 'rnnoise.dll',
-    'webrtc_apm.dll', 'soft_oal.dll', 'wair_openal.dll'
+    'webrtc_apm.dll', 'soft_oal.dll', 'wair_openal.dll', 'wair_spatial_vst.dll'
 $openalNotices = 'OpenAL-COPYING.txt', 'OpenAL-LICENSE-pffft.txt'
 # Mic models, loaded from models\ (models\onnx.rs MODEL_FOLDER); the first ones are downloaded, nsnet2 exported.
 $models = 'dpdfnet2_48khz_hr', 'dpdfnet8_48khz_hr', 'fastenhancer48k_t', 'fastenhancer48k_b', 'fastenhancer48k_s',
@@ -38,7 +38,7 @@ $models = 'dpdfnet2_48khz_hr', 'dpdfnet8_48khz_hr', 'fastenhancer48k_t', 'fasten
 
 if (-not $SkipNative) {
     $native = @(
-        @{ Script = 'native\build-openal.ps1'; Outputs = @('soft_oal.dll', 'wair_openal.dll') + $openalNotices },
+        @{ Script = 'native\build-openal.ps1'; Outputs = @('soft_oal.dll', 'wair_openal.dll', 'wair_spatial_vst.dll') + $openalNotices },
         @{ Script = 'native\build-ffmpeg.ps1'; Outputs = 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll' },
         @{ Script = 'native\build-rnnoise.ps1'; Outputs = 'rnnoise.dll' },
         @{ Script = 'native\build-deepfilter.ps1'; Outputs = 'deepfilter.dll', 'DeepFilterNet3_onnx.tar.gz' },
