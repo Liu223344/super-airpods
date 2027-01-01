@@ -284,7 +284,6 @@ pub struct PopupState {
     outside: OutsideClick,
     dragging: bool,
     adaptive_drag: Option<AdaptiveDrag>,
-    adaptive_hover: bool,
     pub view: View,
     pub devices: Vec<Device>,
     pub active: usize,
@@ -325,7 +324,6 @@ impl Default for PopupState {
             outside: OutsideClick::default(),
             dragging: false,
             adaptive_drag: None,
-            adaptive_hover: false,
             view: View::CaseOpen,
             devices: Vec::new(),
             active: 0,
@@ -373,7 +371,6 @@ fn apply(s: &mut PopupState, demo: Demo) {
     s.quick = false;
     s.dragging = false;
     s.adaptive_drag = None;
-    s.adaptive_hover = false;
     s.preview = true;
     s.live = false;
     s.shown.clear();
@@ -477,7 +474,6 @@ fn tray_click(s: &mut PopupState, tx: &mut Tx, click: Option<(i32, i32)>) {
     s.close_at = None;
     s.dragging = false;
     s.adaptive_drag = None;
-    s.adaptive_hover = false;
     s.outside = OutsideClick { down: pointer::pressed_button().is_some(), ..Default::default() };
     s.volume = s.attached.as_ref().and_then(|_| wair_win::audio::master_volume(None).ok());
     s.refresh = Some(Instant::now() + Duration::from_millis(250));
@@ -564,7 +560,6 @@ fn dismiss(s: &mut PopupState, tx: &mut Tx) {
     if s.view == View::Connecting { s.view = View::Offer; }
     s.dragging = false;
     s.adaptive_drag = None;
-    s.adaptive_hover = false;
     s.connect_at = None;
     s.close_at = None;
     s.tick_at = None;
@@ -640,9 +635,6 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
         if s.adaptive_drag.is_some_and(|g| !adaptive_available(s, g.address)) {
             s.adaptive_drag = None;
             s.dragging = false;
-        }
-        if current != old || s.controls.as_ref().and_then(|l| l.listening_mode) != Some(crate::ListeningMode::Adaptive) {
-            s.adaptive_hover = false;
         }
         if current != old {
             s.dragging = false;
@@ -1228,29 +1220,21 @@ fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
     }));
 }
 
-/// A clockwise gauge around the original mode icon. Keep every hit target
-/// stationary, including during a drag that crosses a neighbouring button.
-fn adaptive_dial(level: Option<u8>, readout: bool, p: &Pal) -> El {
-    use std::f32::consts::PI;
-    let blue = ui::blue();
-    let (start, sweep) = (0.75 * PI, 1.5 * PI);
-    let mut gauge = rune::Shape::new().stroke(ui::arc(21.0, 19.5, start, start + sweep), 2.5, blue.alpha(0.23));
-    if let Some(v) = level.filter(|&v| v > 0) {
-        gauge = gauge.stroke(ui::arc(21.0, 19.5, start, start + sweep * f32::from(v) / 100.0), 2.5, blue);
+/// The 44-point thumb travels 100 points, one point per setting.
+fn adaptive_track(level: u8, p: &Pal) -> El {
+    let x = 2.0 + f32::from(level);
+    let mut track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
+        .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
+    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (119.0, &ui::NC_ANC)] {
+        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
+            .child(icon(symbol, 16.0).color(p.ink.alpha(0.29))));
     }
-    let face = match level {
-        Some(v) if readout => label(&format!("{v}%"), 12.0, 680.0, p.ink),
-        _ => icon(&ui::NC_ADAPTIVE, 19.0).color(blue),
-    };
-    let arrow = |dir: f32| {
-        let points = vec![[4.0 - dir * 1.5, 1.0], [4.0 + dir * 1.5, 4.0], [4.0 - dir * 1.5, 7.0]];
-        el().size(8.0, 8.0).shape(rune::Shape::new().stroke(points, 1.5, blue.alpha(if readout { 1.0 } else { 0.62 })))
-    };
-    row().h(42.0).center_y().gap(4.0)
-        .child(arrow(-1.0))
-        .child(el().size(42.0, 42.0).radius(21.0).fill(blue.alpha(0.13)).center()
-            .child(el().size(42.0, 42.0).shape(gauge).center().child(face)))
-        .child(arrow(1.0))
+    track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(44.0, 38.0).radius(19.0).center()
+        .fill(p.card_solid)
+        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
+        // Match the selected mode button over an opaque base so the rail does not bleed through.
+        .child(el().size(44.0, 38.0).radius(19.0).center().fill(ui::blue().alpha(0.16))
+            .child(icon(&ui::NC_ADAPTIVE, 20.0).color(ui::blue()))))
 }
 
 fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
@@ -1285,12 +1269,17 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
         (Vec::new(), None)
     };
     let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
-    let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength))
-        .or_else(|| s.adaptive_drag.filter(|_| simulated).map(|g| g.start));
-    let show_dial = !locked && selected == Some(crate::ListeningMode::Adaptive)
+    let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
+    let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
         && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
     let buttons = crate::MODES.into_iter().map(|(mode, key)| {
-        let width = ART_W / crate::MODES.len() as f32;
+        let width = if track {
+            match mode {
+                crate::ListeningMode::Off => 48.0,
+                crate::ListeningMode::Adaptive => 148.0,
+                _ => 52.0,
+            }
+        } else { ART_W / crate::MODES.len() as f32 };
         let supported = enabled.iter().any(|&(m, _)| m == mode);
         let allowed = supported && !locked;
         let on = selected == Some(mode);
@@ -1309,22 +1298,28 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
                 }));
             })
         };
-        let adaptive = show_dial && mode == crate::ListeningMode::Adaptive;
+        let adaptive = track && mode == crate::ListeningMode::Adaptive;
         let button = if adaptive && !simulated {
-            button.on_hover_change(|s: &mut PopupState, inside, _| s.adaptive_hover = inside)
-                .on_drag(move |s: &mut PopupState, drag: &mut Drag, tx: &mut Tx| drag_adaptive(s, address, drag, tx))
+            button.on_drag(move |s: &mut PopupState, drag: &mut Drag, tx: &mut Tx| drag_adaptive(s, address, drag, tx))
         } else { button };
-        let face = if adaptive {
-            adaptive_dial(level, preview.is_some() || s.adaptive_hover, p)
-        } else {
-            el().size(42.0, 42.0).radius(21.0).center()
-                .fill(if on { ui::blue().alpha(0.16) } else { p.subtle })
-                .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint))
-        };
-        button.child(face)
-            .child(label(&title, 11.5, if on { 630.0 } else { 540.0 }, tint).w(width - 3.0).wrap().align(Align::Center))
+        if adaptive {
+            let caption = match level {
+                Some(v) => format!("{title}  {v}%"),
+                _ => title,
+            };
+            return button.child(adaptive_track(level.unwrap_or(50), p))
+                .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
+        }
+        button.child(el().size(42.0, 42.0).radius(21.0).center()
+                .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
+                .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
+            .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
-    let modes = row().key("listening").w(ART_W).center().children(buttons);
+    let mut modes = row().key("listening").w(ART_W).center();
+    if track {
+        modes = modes.child(el().key("mode-rail").absolute(48.0, 0.0).size(252.0, 42.0).radius(21.0).fill(p.subtle));
+    }
+    let modes = modes.children(buttons);
     if locked {
         c = c.child(col().key("wear-lock").w_full()
             .child(modes.opacity(0.28))
@@ -1435,12 +1430,6 @@ pub const SCENES: &[Scene] = &[
         still(s, Demo::Nearby);
         s.quick = true;
         s.view = View::Connected;
-        s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 67, preview: None });
-    }),
-    ("quick-drag", |s| {
-        still(s, Demo::Nearby);
-        s.quick = true;
-        s.view = View::Connected;
         s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(67) });
     }),
     ("quick", |s| { still(s, Demo::Nearby); s.quick = true; s.view = View::Connected; }),
@@ -1490,7 +1479,7 @@ mod tests {
         let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let (x, y) = (187.5, 63.0);
-        // Mode hit targets stay fixed when the gauge appears.
+        // The right side of Transparency belongs to the slider only while expanded.
         rt.pointer_down(132.0, y);
         assert!(!rt.state.dragging);
         rt.pointer_up(132.0, y);
@@ -1519,8 +1508,8 @@ mod tests {
         rt.frame(0.12);
         assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
-        rt.pointer_down(230.0, y);
-        rt.pointer_up(230.0, y);
+        rt.pointer_down(274.0, y);
+        rt.pointer_up(274.0, y);
         rt.frame(0.14);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
         rt.pointer_down(132.0, y);
