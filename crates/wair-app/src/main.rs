@@ -427,7 +427,8 @@ const MODES: [(ListeningMode, &str); 4] = [
 fn available_modes(live: &backend::Live) -> Vec<(ListeningMode, &'static str)> {
     MODES.iter().copied()
         .filter(|(m, _)| match m {
-            ListeningMode::Off => live.caps.has(Capabilities::ALLOW_OFF) && live.allow_off == Some(true),
+            // ALLOW_OFF is a separate opt-in setting, not support for the Off command.
+            ListeningMode::Off => !live.caps.has(Capabilities::ALLOW_OFF) || live.allow_off == Some(true),
             ListeningMode::Adaptive => live.caps.has(Capabilities::ADAPTIVE),
             _ => true,
         })
@@ -435,7 +436,19 @@ fn available_modes(live: &backend::Live) -> Vec<(ListeningMode, &'static str)> {
 }
 
 #[test]
-fn off_requires_an_enabled_allow_off_setting() {
+fn pro_1_has_off_without_an_allow_off_setting() {
+    let mut live = backend::Live {
+        caps: wair_core::models::from_model_number("A2084").unwrap().capabilities,
+        ..Default::default()
+    };
+    for setting in [None, Some(false), Some(true)] {
+        live.allow_off = setting;
+        assert_eq!(available_modes(&live), [MODES[0], MODES[1], MODES[3]]);
+    }
+}
+
+#[test]
+fn off_requires_opt_in_when_the_setting_is_supported() {
     let mut live = backend::Live {
         caps: Capabilities(Capabilities::LISTENING_MODE | Capabilities::ALLOW_OFF | Capabilities::ADAPTIVE),
         ..Default::default()
