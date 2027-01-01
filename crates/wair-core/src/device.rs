@@ -60,13 +60,23 @@ pub enum SessionStatus {
 }
 
 /// Listening mode (setting 0x0D), as its AAP value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[repr(u8)]
 pub enum ListeningMode {
     Off = 1,
+    #[serde(alias = "anc", alias = "noise-cancellation", alias = "noisecancellation")]
     NoiseCancellation = 2,
     Transparency = 3,
     Adaptive = 4,
+}
+
+impl std::str::FromStr for ListeningMode {
+    type Err = serde_json::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        serde_json::from_value(value.to_ascii_lowercase().into())
+    }
 }
 
 impl ListeningMode {

@@ -64,7 +64,7 @@ $cargo = if ($cargo) { $cargo.Source } else { Join-Path $env:USERPROFILE '.cargo
 if (-not (Test-Path $cargo)) {
     throw 'cargo not found (install Rust from https://rustup.rs)'
 }
-& $cargo build --release --locked -p wair-app -p wair-service --manifest-path (Join-Path $root 'Cargo.toml')
+& $cargo build --release --locked -p wair-app -p wair-service -p wair-cli --manifest-path (Join-Path $root 'Cargo.toml')
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build failed ($LASTEXITCODE)"
 }
@@ -77,7 +77,7 @@ if (Test-Path $publish) {
 }
 New-Item -ItemType Directory (Join-Path $publish 'models') | Out-Null
 
-foreach ($exe in 'wair-pods.exe', 'wair-service.exe') {
+foreach ($exe in 'wair-pods.exe', 'wair-service.exe', 'wair-cli.exe') {
     $path = Join-Path $release $exe
     # build.rs embeds the icon and version only when it finds the Windows SDK's rc.exe; a release must have them.
     $productVersion = (Get-Item $path).VersionInfo.ProductVersion

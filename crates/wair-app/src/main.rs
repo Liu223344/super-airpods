@@ -1170,6 +1170,7 @@ fn start_backend(main: AppHandle<State>) {
     core.subscribe(tray_follow);
     core.subscribe(hotkeys::track);
     core.subscribe(external::follow);
+    external::start_control(core);
     core.subscribe(heart_overlay::follow);
     let quit = main.clone();
     core.on_exit(move || quit.quit());
