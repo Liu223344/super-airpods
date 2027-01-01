@@ -1273,13 +1273,17 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
         && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
     let count = enabled.len();
+    const BUTTON: f32 = 42.0;
+    const ADAPTIVE_W: f32 = 148.0;
+    let off_w = if count == 3 { 0.0 } else { 48.0 };
+    let side_w = (ART_W - off_w - ADAPTIVE_W) / 2.0;
+    let inset = (side_w - BUTTON) / 2.0;
     let buttons = enabled.into_iter().map(|(mode, key)| {
         let width = if track {
             match mode {
-                crate::ListeningMode::Off => 48.0,
-                crate::ListeningMode::Adaptive => 148.0,
-                _ if count == 3 => (ART_W - 148.0) / 2.0,
-                _ => 52.0,
+                crate::ListeningMode::Off => off_w,
+                crate::ListeningMode::Adaptive => ADAPTIVE_W,
+                _ => side_w,
             }
         } else { ART_W / count as f32 };
         let on = selected == Some(mode);
@@ -1310,14 +1314,15 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
             return button.child(adaptive_track(level.unwrap_or(50), p))
                 .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
         }
-        button.child(el().size(42.0, 42.0).radius(21.0).center()
+        button.child(el().size(BUTTON, BUTTON).radius(BUTTON / 2.0).center()
                 .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
     let mut modes = row().key("listening").w(ART_W).center();
     if track {
-        modes = modes.child(el().key("mode-rail").absolute(48.0, 0.0).size(252.0, 42.0).radius(21.0).fill(p.subtle));
+        modes = modes.child(el().key("mode-rail").absolute(off_w + inset, 0.0)
+            .size(ART_W - off_w - 2.0 * inset, BUTTON).radius(BUTTON / 2.0).fill(p.subtle));
     }
     let modes = modes.children(buttons);
     if locked {
