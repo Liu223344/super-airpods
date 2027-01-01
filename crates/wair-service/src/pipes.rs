@@ -951,6 +951,27 @@ mod tests {
     }
 
     #[test]
+    fn review_pipe_app_gone_or_malformed_after_mic_start() {
+        for malformed in [true,false] {
+            let name = unique("aap-review");
+            let host = Arc::new(FakeAap::default());
+            let stop = StopToken::new();
+            let t = AapPipeServer::new(Arc::clone(&host)).run_on(&name, TEST_SDDL, &stop).unwrap();
+            let client = Client::open(&name);
+            client.send(&aap::hello(ADDRESS));
+            assert_eq!(client.recv_ok(), [aap::OPEN_RESULT, 0, 0, 0, 0]);
+            client.send(&aap::ToService::Packet(&[4,0,4,0,0x58,0,0,0,9,0,3,1]).encode());
+            eventually("mic", || lock(&host.packets).len() == 1);
+            if malformed { client.send(&[aap::VOICE_CONTROL]); client.expect_closed(); }
+            drop(client);
+            eventually("closed", || host.closed.load(Ordering::SeqCst) == 1);
+            stop.cancel();
+            t.join().unwrap();
+            assert_eq!(host.closed.load(Ordering::SeqCst),1);
+        }
+    }
+
+    #[test]
     fn aap_pipe_closes_the_channel_when_the_app_goes() {
         let name = unique("aap-gone");
         let host = Arc::new(FakeAap::default());
