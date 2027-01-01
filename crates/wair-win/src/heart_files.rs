@@ -5,12 +5,20 @@ use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetActiveWindow, Controls:
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 pub fn pick(save: bool, title: &str) -> io::Result<Option<PathBuf>> {
+    select(save, title, "CSV (*.csv)\0*.csv\0", "csv")
+}
+
+pub fn pick_health_xml(title: &str) -> io::Result<Option<PathBuf>> {
+    select(false, title, "Apple Health (*.xml)\0*.xml\0", "xml")
+}
+
+fn select(save: bool, title: &str, pattern: &str, extension: &str) -> io::Result<Option<PathBuf>> {
     let mut file = vec![0u16; 32768];
     let name = wide("Super-AirPods-heart.csv");
     if save { file[..name.len()].copy_from_slice(&name); }
     let title = wide(title);
-    let filter = wide("CSV (*.csv)\0*.csv\0");
-    let ext = wide("csv");
+    let filter = wide(pattern);
+    let ext = wide(extension);
     // SAFETY: the active window belongs to the calling thread, or is null for the standalone prompt.
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,

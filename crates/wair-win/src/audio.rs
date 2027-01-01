@@ -30,6 +30,71 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 
+/// Read-only meters bound to one paired device, refreshed every second.
+pub struct OutputMeter {
+    meter: windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation,
+    gain: windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume,
+}
+
+impl OutputMeter {
+    /// Windows meters are pre-fader. Apply the endpoint gain in dB, never a slider percentage.
+    pub fn peak_dbfs(&self) -> Option<f32> {
+        // SAFETY: both interfaces belong to the sampling thread.
+        unsafe {
+            if self.gain.GetMute().ok()?.as_bool() { return None; }
+            peak_dbfs(self.meter.GetPeakValue().ok()?, self.gain.GetMasterVolumeLevel().ok()?)
+        }
+    }
+}
+
+fn peak_dbfs(peak: f32, gain: f32) -> Option<f32> {
+    if !(peak > 0. && peak <= 1. && gain.is_finite()) { return None; }
+    let db = 20. * peak.log10() + gain;
+    (db >= -120. && db <= 30.).then_some(db)
+}
+
+#[test]
+fn meter_uses_audio_peak_and_db_gain() {
+    assert_eq!(peak_dbfs(1., -10.), Some(-10.));
+    assert!((peak_dbfs(0.5, -6.).unwrap() + 12.0206).abs() < 0.001);
+    assert_eq!(peak_dbfs(0., 0.), None);
+    assert_eq!(peak_dbfs(f32::NAN, 0.), None);
+}
+
+pub fn output_meters(address: u64) -> Vec<OutputMeter> {
+    let Some(container) = bluetooth::container_id(address) else { return vec![] };
+    let Ok(devices) = enumerator() else { return vec![] };
+    // SAFETY: enumerate live render endpoints and retain only interfaces for this pair.
+    unsafe {
+        let Ok(outputs) = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return vec![] };
+        (0..outputs.GetCount().unwrap_or(0)).filter_map(|i| {
+            let device = outputs.Item(i).ok()?;
+            if !same(&container_of(&device)?, &container) { return None; }
+            Some(OutputMeter {
+                meter: device.Activate(CLSCTX_ALL, None).ok()?,
+                gain: device.Activate(CLSCTX_ALL, None).ok()?,
+            })
+        }).collect()
+    }
+}
+
+#[test]
+#[ignore = "requires an active AirPods output and WAIR_AAP_ADDRESS"]
+fn live_paired_output_meter() {
+    let address = u64::from_str_radix(&std::env::var("WAIR_AAP_ADDRESS").unwrap(), 16).unwrap();
+    let meters = output_meters(address);
+    assert!(!meters.is_empty(), "no matching render endpoints");
+    let mut peak = None;
+    for _ in 0..30 {
+        for db in meters.iter().filter_map(OutputMeter::peak_dbfs) {
+            assert!(db.is_finite());
+            peak = Some(peak.map_or(db, |old: f32| old.max(db)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    println!("{} matching outputs, sampled peak dBFS: {peak:?}", meters.len());
+}
+
 /// Resolve the current default output each time, including after a Bluetooth handoff.
 pub fn master_volume(percent: Option<i32>) -> windows::core::Result<i32> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;

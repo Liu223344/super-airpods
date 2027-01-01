@@ -23,6 +23,7 @@ mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
 mod service;
+mod volume_panel;
 
 pub use hotkeys_page::{Recording, hotkeys, stop as stop_recording};
 pub use service::{Takeover, adapter_note, restart_needed, update_note};
@@ -830,6 +831,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     if supported { heart.extend(heart_overlay_rows(&prefs.heart_overlay)); }
     let detail = if supported { t("settings.heartHint") } else { t("history.title") };
     out = out.child(section(s, "heart", &t("features.heartRate"), &detail, &ui::HEART, heart, p))
+        .child(volume_panel::panel(s, p))
         .child(section(s, "audio", &t("settings.audio"), &pair.map_or_else(|| t("mixer.title"), |d| d.name.clone()), &ui::HEADPHONES, audio, p));
 
     let startup = prefs.startup;

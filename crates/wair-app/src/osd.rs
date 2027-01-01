@@ -160,6 +160,7 @@ fn scene(s: &mut OsdState, items: Vec<Item>) {
 
 /// `--window "super-airpods osd" --scene <name>`.
 pub const SCENES: &[Scene] = &[
+    ("volume-warning", |s| scene(s, vec![crate::volume::warning(-8.2)])),
     ("mode", |s| scene(s, vec![Item::new(&ui::NC_ADAPTIVE, "Adaptive", "Noise control", Tone::Mode)])),
     ("pending", |s| scene(s, vec![Item::new(&ui::NC_ANC, "Noise Cancellation", "Noise control", Tone::Pending)])),
     ("two", |s| scene(s, vec![

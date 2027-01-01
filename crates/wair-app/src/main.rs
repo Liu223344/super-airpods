@@ -38,6 +38,7 @@ mod popup;
 mod sounds;
 mod tray_glyph;
 mod ui;
+mod volume;
 
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -128,6 +129,8 @@ impl Page {
 }
 
 struct State {
+    volume: volume::View,
+    confirm_clear_volume: bool,
     open_settings: std::collections::HashSet<&'static str>,
     timeline: pages::Timeline,
     transfer_checked: Option<Instant>,
@@ -168,6 +171,8 @@ impl State {
 fn state() -> State {
     State {
         open_settings: Default::default(),
+        volume: Default::default(),
+        confirm_clear_volume: false,
         battery_stats: Default::default(),
         timeline: pages::Timeline::default(),
         transfer_checked: None,
@@ -735,6 +740,10 @@ fn demo_state() -> State {
     }
     s.battery_stats.demo();
     if args.iter().any(|a| a == "--updates") { s.open_settings.insert("updates"); }
+    if args.iter().any(|a| a == "--demo-volume") {
+        s.open_settings.insert("volume");
+        s.volume = volume::demo();
+    }
     if args.iter().any(|a| a == "--heart") { s.open_settings.insert("heart"); }
     s.snap.prefs.first_run = args.iter().any(|a| a == "--first-run");
     // The heart-rate overlay switched on: its settings, and the overlay itself once one changes.
@@ -1171,6 +1180,7 @@ fn start_backend(main: AppHandle<State>) {
         m.update(move |s, _| apply(s, snap));
     });
     core.subscribe(popup::live);
+    volume::start(core, main.clone());
     core.subscribe(tray_follow);
     core.subscribe(hotkeys::track);
     core.subscribe(external::follow);

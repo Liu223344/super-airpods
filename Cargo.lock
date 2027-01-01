@@ -3513,7 +3513,9 @@ name = "wair-app"
 version = "0.6.1"
 dependencies = [
  "log",
+ "quick-xml",
  "rune",
+ "serde",
  "serde_json",
  "tiny-skia",
  "wair-audio",
