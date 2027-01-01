@@ -34,8 +34,6 @@ impl Change {
     pub const INITIAL_REPORT: Change = Change(1 << 10);
     /// The stored stem press-and-hold cycle changed (written by the session itself).
     pub const STEM_MODES: Change = Change(1 << 11);
-    /// Head-tracking orientation sample updated (AAP 0x17).
-    pub const HEAD_POSE: Change = Change(1 << 12);
 
     pub fn contains(self, other: Change) -> bool { self.0 & other.0 == other.0 && other.0 != 0 }
     pub fn is_empty(self) -> bool { self.0 == 0 }
@@ -120,34 +118,6 @@ impl Battery {
     pub const fn new(percent: Option<u8>, status: BatteryStatus) -> Self { Self { percent, status } }
 }
 
-/// Spatial audio mode selected in the UI.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SpatialMode {
-    #[default]
-    Off,
-    Fixed,
-    HeadTracked,
-}
-
-/// Relative head orientation parsed from AirPods motion frames (degrees).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct HeadPose {
-    pub yaw: f32,
-    pub pitch: f32,
-    pub roll: f32,
-}
-
-impl HeadPose {
-    /// Subtracts a calibrated neutral pose so facing the laptop reads `(0, 0, 0)`.
-    pub fn relative_to(self, zero: HeadPose) -> HeadPose {
-        HeadPose {
-            yaw: (self.yaw - zero.yaw).clamp(-90.0, 90.0),
-            pitch: (self.pitch - zero.pitch).clamp(-90.0, 90.0),
-            roll: (self.roll - zero.roll).clamp(-90.0, 90.0),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HeartEar {
     #[default]
@@ -224,8 +194,6 @@ pub struct DeviceState {
     pub heart_rate_confidence: u8,
     /// A heart-rate reading arrived at least once in this session.
     pub heart_rate_available: bool,
-    /// Latest head-tracking pose sample parsed from AAP `0x17` motion frames.
-    pub head_pose: Option<HeadPose>,
     /// The replaced session's state in an automatic re-attach, for display only.
     previous: Option<Box<DeviceState>>,
 }
@@ -263,7 +231,6 @@ impl DeviceState {
             heart_rate_bpm: None,
             heart_rate_confidence: 0,
             heart_rate_available: false,
-            head_pose: None,
             previous: None,
         }
     }

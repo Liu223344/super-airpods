@@ -551,6 +551,7 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::AdapterReady => t("adapter.recovered"),
         Toast::ControlUnavailable => t("status.controlUnavailable"),
         Toast::HandsFreeBusy => t("sound.handsFreeBusy"),
+        Toast::UpdateFailed("D1") => t("update.requestFailed"),
         Toast::UpdateFailed(code) => coded("toast.updateFailed", Some(code)),
     };
     Some(row().key("toast").w_full().padding(12.0).gap(10.0).center_y().radius(14.0).continuous_corners().fill(ui::toast_fill())
@@ -697,7 +698,6 @@ fn demo_state() -> State {
             hearing_aid_enabled: false,
             media_assist_media: Some(true),
             media_assist_calls: Some(false),
-            ..Live::default()
         }),
         ..Snapshot::default()
     };
@@ -880,6 +880,10 @@ fn demo_service(s: &mut State, which: Option<&str>) {
             }
         }
         Some("update") => available(svc, UpdateStatus::Idle),
+        Some("download-failed") => {
+            available(svc, UpdateStatus::Idle);
+            svc.update.error = "D1".into();
+        }
         Some("checking") => svc.update.status = UpdateStatus::Checking,
         Some("downloading") => available(svc, UpdateStatus::Downloading),
         Some("ready") => available(svc, UpdateStatus::Ready),

@@ -11,7 +11,6 @@ use crate::backend::{Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs};
 use crate::i18n::{self, t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
-use wair_core::device::{HeadPose, SpatialMode};
 use wair_core::session::Session;
 use wair_audio::mixer::MixerState;
 use wair_audio::models::catalog::{self, MicOption};
@@ -407,125 +406,10 @@ fn feature_row(live: &Live, f: Feature, cap: u32, title: &str, desc: &str) -> Op
 
 /// The feature switches; `max` picks the AirPods Max wording.
 pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
-    let mut rows = vec![spatial_audio_row(live, p)];
-    rows.extend(
-        FEATURES.iter()
-            .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc })),
-    );
+    let rows: Vec<El> = FEATURES.iter()
+        .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc }))
+        .collect();
     group("features", Some("features.title"), rows, p)
-}
-
-fn pick_spatial_mode(s: &mut State, index: usize) {
-    let mode = match index {
-        1 => SpatialMode::Fixed,
-        2 => SpatialMode::HeadTracked,
-        _ => SpatialMode::Off,
-    };
-    edit(s, |l| {
-        l.spatial_mode = mode;
-        if mode != SpatialMode::HeadTracked {
-            l.head_pose = None;
-        }
-    });
-    command(move |c| c.set_spatial_mode(mode));
-}
-
-/// Spatial audio: Off, Fixed, or Head-tracked (follow laptop) with straight-posture calibration.
-fn spatial_audio_row(live: &Live, p: &Pal) -> El {
-    let selected = match live.spatial_mode {
-        SpatialMode::Off => 0,
-        SpatialMode::Fixed => 1,
-        SpatialMode::HeadTracked => 2,
-    };
-    let mut block = col()
-        .key("feature-spatial-audio")
-        .w_full()
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .child(texts(&t("spatial.title"), Some(&t("spatial.desc"))))
-        .child(segmented(
-            "spatial-mode",
-            &names(&["spatial.off", "spatial.fixed", "spatial.followLaptop"]),
-            Some(selected),
-            pick_spatial_mode,
-        ));
-
-    match live.spatial_mode {
-        SpatialMode::Off => {}
-        SpatialMode::Fixed => {
-            block = block.child(
-                text(t("spatial.fixedNote"))
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(p.label2)
-                    .wrap(),
-            );
-        }
-        SpatialMode::HeadTracked => {
-            let rel: Option<HeadPose> = live.head_pose.map(|raw| raw.relative_to(live.head_zero));
-            let (status_line, dot_x, dot_y, has_pose) = match rel {
-                Some(r) => {
-                    // Map yaw (-70..70) and pitch (-45..45) inside a 96x52 laptop-target pad.
-                    let x = ((r.yaw / 70.0).clamp(-1.0, 1.0) * 0.5 + 0.5) * 80.0 + 4.0;
-                    let y = ((-r.pitch / 45.0).clamp(-1.0, 1.0) * 0.5 + 0.5) * 36.0 + 4.0;
-                    (
-                        tf("spatial.poseReadout", &[
-                            ("yaw", &format!("{:+.0}", r.yaw)),
-                            ("pitch", &format!("{:+.0}", r.pitch)),
-                        ]),
-                        x,
-                        y,
-                        true,
-                    )
-                }
-                None => (t("spatial.waitingPose"), 44.0, 22.0, false),
-            };
-            let pad = col()
-                .key("spatial-pad")
-                .size(96.0, 52.0)
-                .radius(10.0)
-                .continuous_corners()
-                .fill(ui::ink().alpha(0.08))
-                .child(
-                    el().w_full().h(dot_y),
-                )
-                .child(
-                    row().w_full()
-                        .child(el().w(dot_x).h(8.0))
-                        .child(
-                            el().size(8.0, 8.0)
-                                .radius(4.0)
-                                .fill(if has_pose { blue() } else { ui::ink().alpha(0.35) }),
-                        ),
-                );
-            let cal_label = t(if live.head_calibrated { "spatial.recalibrate" } else { "spatial.calibrate" });
-            let cal_btn = row()
-                .key("spatial-calibrate")
-                .h(30.0)
-                .px(12.0)
-                .center()
-                .radius(15.0)
-                .continuous_corners()
-                .fill(blue().alpha(if has_pose { 0.14 } else { 0.08 }))
-                .opacity(if has_pose { 1.0 } else { 0.5 })
-                .disabled(!has_pose)
-                .role("button")
-                .label(cal_label.clone())
-                .on_press(|_: &mut State| command(|c| c.calibrate_head_pose()))
-                .child(label(&cal_label, 12.5, 600.0, blue()).max_lines(1));
-
-            let info = col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(6.0)
-                .child(text(status_line).font(TextStyle::new(12.5, 560.0)).color(ui::ink().alpha(0.86)).wrap())
-                .child(text(t("spatial.followNote")).font(TextStyle::new(11.5, 500.0)).color(p.label2).wrap())
-                .child(row().gap(8.0).center_y().child(cal_btn));
-
-            block = block.child(row().w_full().gap(12.0).center_y().child(pad).child(info));
-        }
-    }
-    block
 }
 
 /// Heart rate (AirPods Pro 3): the switch, then the reading (or the wait for one) and the note.

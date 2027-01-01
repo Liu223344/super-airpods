@@ -245,6 +245,13 @@ fn update_description(service: &ServiceView) -> String {
     }
 }
 
+fn manual_download() -> El {
+    let title = t("update.manual");
+    row().key("manual-download").py(4.).role("link").label(title.clone())
+        .on_press(|_: &mut State| super::launch("https://github.com/Liu223344/super-airpods/releases/latest"))
+        .child(label(&title, 13., 600., blue()))
+}
+
 pub fn update_note(service: &ServiceView, p: &Pal, seconds: f64) -> Option<El> {
     if !service.update_note() { return None; }
     let link = |key: &str, words: String, press: fn(&mut State)| {
@@ -259,6 +266,9 @@ pub fn update_note(service: &ServiceView, p: &Pal, seconds: f64) -> Option<El> {
                 s.snap.service.dismissed = Some(s.snap.service.update.available.clone());
                 command(|c| c.dismiss_update());
             }));
+    }
+    if service.update_request_failed() {
+        links = col().child(manual_download()).child(links);
     }
     Some(surface(row().key("update-note").w_full().padding(14.).gap(10.).center_y(), 16., p)
         .role("group").label(t("update.title"))
@@ -276,5 +286,8 @@ pub fn update_rows(service: &ServiceView, seconds: f64) -> Vec<El> {
         .child(update_action(service, seconds));
     let policy = row().key("update-policy").w_full().px(16.).py(11.)
         .child(texts("Liu223344/super-airpods", Some(&t("update.splitPolicy"))));
+    if service.update_request_failed() {
+        return vec![version, row().px(16.).py(6.).child(manual_download()), policy];
+    }
     vec![version, policy]
 }
