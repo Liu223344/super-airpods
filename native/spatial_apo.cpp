@@ -232,7 +232,9 @@ public:
             return APOERR_NUM_CONNECTIONS_INVALID;
         }
         const WAVEFORMATEX* format = in[0]->pFormat ? in[0]->pFormat->GetAudioFormat() : nullptr;
-        if (!is_float32_stereo(format)) return APOERR_INVALID_CONNECTION_FORMAT;
+        const auto* output = out[0]->pFormat ? out[0]->pFormat->GetAudioFormat() : nullptr;
+        if (!is_float32_stereo(format) || !is_float32_stereo(output) ||
+            format->nSamplesPerSec != output->nSamplesPerSec) return APOERR_INVALID_CONNECTION_FORMAT;
         std::lock_guard guard(setup_mutex);
         teardown_locked();
         rate = format->nSamplesPerSec;
@@ -348,21 +350,24 @@ private:
 
     static HRESULT check_format(IAudioMediaType* opposite, IAudioMediaType* requested,
                                 IAudioMediaType** supported) {
-        if (!requested || !supported) return E_POINTER;
-        *supported = nullptr;
+        if (!requested) return E_POINTER;
+        if (supported) *supported = nullptr;
         const WAVEFORMATEX* requested_format = requested->GetAudioFormat();
         if (!is_float32_stereo(requested_format)) return APOERR_FORMAT_NOT_SUPPORTED;
         if (opposite) {
             const WAVEFORMATEX* other = opposite->GetAudioFormat();
             if (!is_float32_stereo(other) ||
                 other->nSamplesPerSec != requested_format->nSamplesPerSec) {
+                if (!supported) return S_FALSE;
                 *supported = opposite;
                 opposite->AddRef();
                 return S_FALSE;
             }
         }
-        *supported = requested;
-        requested->AddRef();
+        if (supported) {
+            *supported = requested;
+            requested->AddRef();
+        }
         return S_OK;
     }
 

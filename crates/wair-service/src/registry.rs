@@ -136,11 +136,6 @@ impl Key {
         open_in(self.0, name, KEY_READ | KEY_WRITE)
     }
 
-    /// Opens a subkey with exactly `access`; `None` when it does not exist.
-    pub(crate) fn open_sub_with(&self, name: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> {
-        open_in(self.0, name, access)
-    }
-
     /// Creates a subkey (and its parents under this key), read/write.
     pub(crate) fn create_sub(&self, name: &str) -> io::Result<Key> {
         let name = wide(name);

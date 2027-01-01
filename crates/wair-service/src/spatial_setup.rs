@@ -55,8 +55,7 @@ const PROP_DRIVER_DESC: &str = "{83da6326-97a6-4088-9453-a1923f573b29},3";
 // "{0.0.0.00000000}." and the APO uses to name its shared pose page.
 const DEVICE_STATE_NOTPRESENT: u32 = 4;
 
-// FxProperties slots we touch. Classic single-CLSID stream effect slot and its
-// processing-mode list are enough on endpoints without composite FX.
+// MMDevices stores both single and composite effects under FxProperties.
 const FX_ASSOCIATION: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},0";
 const FX_SFX_CLSID: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5";
 const FX_MFX_CLSID: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6";
@@ -99,7 +98,6 @@ pub enum Status {
 struct Endpoint {
     /// The Render subkey name, a bare GUID used by MMDevices and the APO.
     id: String,
-    composite: bool,
 }
 
 /// Pure name/bus/driver check, kept separate so it can be tested without a
@@ -140,16 +138,7 @@ fn endpoints() -> io::Result<Vec<Endpoint>> {
     for id in root.subkey_names()? {
         let Some(endpoint) = root.open_sub(&id)? else { continue };
         if !airpods_stereo(&endpoint) { continue }
-        let fx = endpoint
-            .open_sub_with("FxProperties", KEY_QUERY_VALUE | KEY_WOW64_64KEY)
-            .ok()
-            .flatten();
-        let composite = fx.as_ref().is_some_and(|fx| {
-            [FX_COMPOSITE_SFX, FX_COMPOSITE_MFX, FX_COMPOSITE_EFX]
-                .iter()
-                .any(|slot| fx.value(slot).ok().flatten().is_some())
-        });
-        found.push(Endpoint { id, composite });
+        found.push(Endpoint { id });
     }
     Ok(found)
 }
@@ -193,11 +182,10 @@ fn carries_our_apo(fx: &Key) -> io::Result<bool> {
 /// never overwrite the backup with our own CLSID.
 fn backup(fx: &Key, id: &str) -> io::Result<()> {
     let root = Key::create(BACKUP_ROOT)?;
-    if root.open_sub(id)?.is_some() {
+    if root.open_sub(id)?.is_some_and(|key| key.dword("Version") == Some(1)) {
         return Ok(());
     }
     let saved = root.create_sub(id)?;
-    saved.set_dword("Version", 1)?;
     for slot in BACKED_UP_SLOTS {
         match slot_value(fx, slot)? {
             Some(Value::String(v)) => saved.set_string(slot, &v)?,
@@ -209,19 +197,18 @@ fn backup(fx: &Key, id: &str) -> io::Result<()> {
             None => saved.set_string(slot, ABSENT)?,
         }
     }
-    Ok(())
+    saved.set_dword("Version", 1)
 }
 
 /// Puts every backed-up slot back, then drops the backup. Endpoints without a
 /// backup are left alone: we never guess what was there before.
 fn restore(id: &str) -> io::Result<()> {
-    let Some(root) = Key::open(BACKUP_ROOT)? else { return Ok(()) };
+    let Some(root) = Key::open_writable(BACKUP_ROOT)? else { return Ok(()) };
     let Some(saved) = root.open_sub(id)? else { return Ok(()) };
-    let Ok(fx) = open_fx(id) else {
-        // Endpoint removed from Windows: nothing to restore onto.
-        root.delete_subtree(id)?;
+    if saved.dword("Version") != Some(1) {
         return Ok(());
-    };
+    }
+    let fx = open_fx(id)?;
     for slot in BACKED_UP_SLOTS {
         match saved.value(slot)? {
             Some(Value::String(v)) if v == ABSENT => fx.delete_value(slot)?,
@@ -280,32 +267,39 @@ fn class_registered() -> bool {
 
 // Endpoint attachment
 
-/// Points the endpoint's stream-effect slot at our APO. Composite endpoints get
-/// our CLSID prepended to the composite SFX list instead, keeping existing APOs.
-fn attach(endpoint: &Endpoint, fx: &Key) -> io::Result<()> {
-    if endpoint.composite {
-        let mut list = match slot_value(fx, FX_COMPOSITE_SFX)? {
-            Some(Value::MultiString(list)) => list,
-            _ => Vec::new(),
+/// Preserve the existing stream and mode chains. Run a single instance after the
+/// mode mix, so mono browser streams reach the APO as stereo and share one HRTF.
+fn attach(fx: &Key) -> io::Result<()> {
+    for (classic, composite) in [(FX_SFX_CLSID, FX_COMPOSITE_SFX), (FX_MFX_CLSID, FX_COMPOSITE_MFX)] {
+        let mut list = match fx.value(composite)? {
+            Some(Value::MultiString(values)) => values,
+            None => Vec::new(),
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, composite)),
         };
-        if !list.iter().any(|v| v.eq_ignore_ascii_case(CLSID)) {
-            list.insert(0, CLSID.to_string());
+        if let Some(value) = fx.value(classic)? {
+            let Value::String(id) = value else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, classic));
+            };
+            if !id.is_empty() && !list.iter().any(|v| v.eq_ignore_ascii_case(&id)) {
+                list.insert(0, id);
+            }
         }
-        fx.set_multi_string(FX_COMPOSITE_SFX, &list)?;
-        // Classic slots would shadow the composite list.
-        for slot in [FX_SFX_CLSID, FX_MFX_CLSID, FX_EFX_CLSID] {
-            fx.delete_value(slot)?;
+        list.retain(|id| !id.eq_ignore_ascii_case(CLSID));
+        if classic == FX_MFX_CLSID {
+            list.push(CLSID.to_string());
         }
-    } else {
-        fx.set_string(FX_SFX_CLSID, CLSID)?;
+        if !list.is_empty() {
+            fx.set_multi_string(composite, &list)?;
+        } else {
+            fx.delete_value(composite)?;
+        }
+        fx.delete_value(classic)?;
     }
-    fx.set_string(FX_ASSOCIATION, NULL_GUID)?;
+    if fx.value(FX_ASSOCIATION)?.is_none() {
+        fx.set_string(FX_ASSOCIATION, NULL_GUID)?;
+    }
     ensure_default_mode(fx, FX_SFX_MODES)?;
-    if endpoint.composite {
-        ensure_default_mode(fx, FX_MFX_MODES)?;
-    }
-    // Keep enhancements on; AudioSrv may re-set this while stopping, so install
-    // clears it again after the services are down.
+    ensure_default_mode(fx, FX_MFX_MODES)?;
     fx.set_dword(FX_DISABLE_SYSFX, 0)?;
     Ok(())
 }
@@ -445,21 +439,59 @@ fn start(name: &str) -> io::Result<()> {
     wait_state(name, SERVICE_RUNNING)
 }
 
+fn active_dependents(name: &str) -> io::Result<Vec<String>> {
+    use windows_sys::Win32::System::Services::{
+        ENUM_SERVICE_STATUSW, EnumDependentServicesW, SERVICE_ACTIVE, SERVICE_ENUMERATE_DEPENDENTS,
+    };
+    let (_scm, svc) = service(name, SERVICE_ENUMERATE_DEPENDENTS)?;
+    // SCM caps this call at 64 KiB, including the names following the records.
+    let mut records = vec![ENUM_SERVICE_STATUSW::default(); 65536 / size_of::<ENUM_SERVICE_STATUSW>()];
+    let mut needed = 0;
+    let mut count = 0;
+    // SAFETY: SCM fills the aligned buffer and points each name into it.
+    unsafe {
+        if EnumDependentServicesW(svc.0, SERVICE_ACTIVE, records.as_mut_ptr(),
+            size_of_val(records.as_slice()) as u32, &mut needed, &mut count) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut names = Vec::new();
+        for entry in &records[..count as usize] {
+            if entry.ServiceStatus.dwCurrentState != SERVICE_RUNNING {
+                return Err(io::Error::other("audio dependency is changing state"));
+            }
+            let mut len = 0;
+            while *entry.lpServiceName.add(len) != 0 { len += 1; }
+            names.push(String::from_utf16_lossy(std::slice::from_raw_parts(entry.lpServiceName, len)));
+        }
+        Ok(names)
+    }
+}
+
 /// Which audio services were running before a pause, so resume restores exactly
 /// that state. A demand-start AudioEndpointBuilder that was already stopped is
 /// not force-started; Audiosrv's SCM dependency pulls it in when needed.
 struct AudioPause {
     audio: bool,
     builder: bool,
+    dependents: Vec<String>,
 }
 
 /// Stops Audiosrv, then AudioEndpointBuilder (stopping the builder also stops
 /// Audiosrv through the service dependency).
 fn pause_audio() -> io::Result<AudioPause> {
-    let audio = service_state(AUDIO_SVC).unwrap_or(SERVICE_STOPPED) == SERVICE_RUNNING;
-    let builder = service_state(ENDPOINT_SVC).unwrap_or(SERVICE_STOPPED) == SERVICE_RUNNING;
-    let pause = AudioPause { audio, builder };
-    let result = stop(AUDIO_SVC).and_then(|_| stop(ENDPOINT_SVC));
+    let audio = service_state(AUDIO_SVC)? == SERVICE_RUNNING;
+    let builder = service_state(ENDPOINT_SVC)? == SERVICE_RUNNING;
+    let mut dependents = Vec::new();
+    for parent in [AUDIO_SVC, ENDPOINT_SVC] {
+        for name in active_dependents(parent)? {
+            if !name.eq_ignore_ascii_case(AUDIO_SVC) && !dependents.contains(&name) {
+                dependents.push(name);
+            }
+        }
+    }
+    let pause = AudioPause { audio, builder, dependents };
+    let result = pause.dependents.iter().try_for_each(|name| stop(name))
+        .and_then(|_| stop(AUDIO_SVC)).and_then(|_| stop(ENDPOINT_SVC));
     if result.is_err() {
         let _ = resume_audio(&pause);
     }
@@ -472,6 +504,9 @@ fn resume_audio(pause: &AudioPause) -> io::Result<()> {
     }
     if pause.audio {
         start(AUDIO_SVC)?;
+    }
+    for name in pause.dependents.iter().rev() {
+        start(name)?;
     }
     Ok(())
 }
@@ -490,6 +525,15 @@ pub fn install(dll_dir: &Path) -> io::Result<()> {
             "no AirPods A2DP stereo render endpoint found; connect AirPods in stereo mode first",
         ));
     }
+    // Check access and source files before interrupting any running services.
+    for target in &targets {
+        open_fx(&target.id)?;
+    }
+    for name in DLLS {
+        fs::File::open(dll_dir.join(name))?;
+    }
+    let fresh = Key::open(STATE_KEY)?.is_none() && !class_registered()
+        && !Path::new(INSTALL_DIR).exists();
     // Stop audio before touching files: audiodg may hold an old copy loaded.
     let pause = pause_audio()?;
     let result = (|| -> io::Result<()> {
@@ -510,7 +554,7 @@ pub fn install(dll_dir: &Path) -> io::Result<()> {
         for endpoint in &targets {
             let fx = open_fx(&endpoint.id)?;
             backup(&fx, &endpoint.id)?;
-            attach(endpoint, &fx)?;
+            attach(&fx)?;
             attached.push(endpoint.id.clone());
         }
         state.set_multi_string("EndpointGuids", &attached)?;
@@ -519,24 +563,25 @@ pub fn install(dll_dir: &Path) -> io::Result<()> {
         policy.set_dword("DisableProtectedAudioDG", 1)?;
         Ok(())
     })();
-    if result.is_err() {
-        // Bring audio back even when the install failed midway.
-        let _ = resume_audio(&pause);
-        return result;
-    }
-    // AudioSrv can write its cached "enhancements disabled" flag while stopping;
-    // clear it once more while everything is down (SoundStage does the same).
-    for endpoint in &targets {
-        if let Ok(fx) = open_fx(&endpoint.id) {
-            let _ = fx.delete_value(FX_DISABLE_SYSFX);
-        }
-    }
-    resume_audio(&pause)
+    let rollback = if fresh && result.is_err() { remove_while_stopped() } else { Ok(()) };
+    resume_audio(&pause)?;
+    rollback?;
+    result
 }
 
 /// Restores every backed-up endpoint, removes our registration and DLLs, and
 /// restarts audio. Endpoints without a backup keep whatever they have.
 pub fn uninstall() -> io::Result<()> {
+    if Key::open(STATE_KEY)?.and_then(|key| key.dword("OwnsApo")) != Some(1) {
+        return Ok(());
+    }
+    let pause = pause_audio()?;
+    let result = remove_while_stopped();
+    resume_audio(&pause)?;
+    result
+}
+
+fn remove_while_stopped() -> io::Result<()> {
     let state = Key::open(STATE_KEY)?;
     let mut ids = state
         .as_ref()
@@ -544,7 +589,7 @@ pub fn uninstall() -> io::Result<()> {
         .unwrap_or_default();
     // Backups are the source of truth: an endpoint may have been removed from
     // the state list, or Windows may have dropped a now-unplugged endpoint.
-    if let Ok(Some(backups)) = Key::open(BACKUP_ROOT) {
+    if let Some(backups) = Key::open(BACKUP_ROOT)? {
         for id in backups.subkey_names()? {
             if !ids.contains(&id) {
                 ids.push(id);
@@ -553,60 +598,54 @@ pub fn uninstall() -> io::Result<()> {
     }
     let previous_policy = state
         .as_ref()
-        .and_then(|state| state.value("PreviousDisableProtectedAudioDG").ok().flatten());
-    let pause = pause_audio()?;
-    let result = (|| -> io::Result<()> {
-        for id in &ids {
-            restore(id)?;
-        }
-        // State lost or a manual attach: detach our CLSID from any endpoint that
-        // still carries it, without touching values we have no backup for.
-        if let Ok(targets) = endpoints() {
-            for endpoint in targets {
-                if ids.contains(&endpoint.id) { continue }
-                let Ok(fx) = open_fx(&endpoint.id) else { continue };
-                if !carries_our_apo(&fx)? { continue }
-                for slot in [FX_SFX_CLSID, FX_MFX_CLSID, FX_EFX_CLSID] {
-                    if let Some(Value::String(v)) = slot_value(&fx, slot)? {
-                        if v.eq_ignore_ascii_case(CLSID) { fx.delete_value(slot)?; }
-                    }
+        .map(|state| state.value("PreviousDisableProtectedAudioDG")).transpose()?.flatten();
+    for id in &ids {
+        restore(id)?;
+    }
+    // State lost or a manual attach: detach our CLSID from any endpoint that
+    // still carries it, without touching values we have no backup for.
+    if let Ok(targets) = endpoints() {
+        for endpoint in targets {
+            if ids.contains(&endpoint.id) { continue }
+            let Ok(fx) = open_fx(&endpoint.id) else { continue };
+            if !carries_our_apo(&fx)? { continue }
+            for slot in [FX_SFX_CLSID, FX_MFX_CLSID, FX_EFX_CLSID] {
+                if let Some(Value::String(v)) = slot_value(&fx, slot)? {
+                    if v.eq_ignore_ascii_case(CLSID) { fx.delete_value(slot)?; }
                 }
-                for slot in [FX_COMPOSITE_SFX, FX_COMPOSITE_MFX, FX_COMPOSITE_EFX] {
-                    if let Some(Value::MultiString(list)) = slot_value(&fx, slot)? {
-                        let kept: Vec<String> = list.into_iter().filter(|v| !v.eq_ignore_ascii_case(CLSID)).collect();
-                        if kept.is_empty() { fx.delete_value(slot)?; } else { fx.set_multi_string(slot, &kept)?; }
-                    }
+            }
+            for slot in [FX_COMPOSITE_SFX, FX_COMPOSITE_MFX, FX_COMPOSITE_EFX] {
+                if let Some(Value::MultiString(list)) = slot_value(&fx, slot)? {
+                    let kept: Vec<String> = list.into_iter().filter(|v| !v.eq_ignore_ascii_case(CLSID)).collect();
+                    if kept.is_empty() { fx.delete_value(slot)?; } else { fx.set_multi_string(slot, &kept)?; }
                 }
             }
         }
-        unregister_class()?;
-        // Restore the unsigned-APO policy we changed, if we recorded it.
-        if let Some(previous) = previous_policy {
-            let policy = Key::create(AUDIO_POLICY_KEY)?;
-            match previous {
-                Value::String(v) if v == ABSENT => policy.delete_value("DisableProtectedAudioDG")?,
-                Value::DWord(v) => policy.set_dword("DisableProtectedAudioDG", v)?,
-                _ => {}
-            }
+    }
+    unregister_class()?;
+    // Restore the unsigned-APO policy we changed, if we recorded it.
+    if let Some(previous) = previous_policy {
+        let policy = Key::create(AUDIO_POLICY_KEY)?;
+        match previous {
+            Value::String(v) if v == ABSENT => policy.delete_value("DisableProtectedAudioDG")?,
+            Value::DWord(v) => policy.set_dword("DisableProtectedAudioDG", v)?,
+            _ => {}
         }
-        if let Some(pods) = Key::open_writable(r"SOFTWARE\WPods")? {
-            // The backup root lives under the state key; drop it with the key.
-            pods.delete_subtree("SpatialAudio")?;
+    }
+    // Only remove the DLLs we own; the directory may hold other files.
+    for name in DLLS {
+        let path = Path::new(INSTALL_DIR).join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        // Only remove the DLLs we own; the directory may hold other files.
-        for name in DLLS {
-            let path = Path::new(INSTALL_DIR).join(name);
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
-        let _ = fs::remove_dir(INSTALL_DIR); // succeeds only when empty
-        Ok(())
-    })();
-    let _ = resume_audio(&pause);
-    result
+    }
+    if let Some(pods) = Key::open_writable(r"SOFTWARE\WPods")? {
+        pods.delete_subtree("SpatialAudio")?;
+    }
+    let _ = fs::remove_dir(INSTALL_DIR); // succeeds only when empty
+    Ok(())
 }
 
 /// Read-only view of the installation; never writes or restarts anything.
@@ -633,6 +672,15 @@ pub fn status() -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_clsid_matches_native_factory() {
+        let native = include_str!("../../../native/spatial_apo.cpp");
+        let guid = native.lines().find(|line| line.starts_with("DEFINE_GUID(CLSID_WAirSpatialAPO,")).unwrap();
+        let digits = guid.trim().trim_end_matches(");").split(',').skip(1)
+            .map(|part| part.trim().trim_start_matches("0x")).collect::<String>();
+        assert_eq!(digits.to_ascii_uppercase(), CLSID.replace(['{', '}', '-'], ""));
+    }
 
     #[test]
     fn airpods_a2dp_filter() {
