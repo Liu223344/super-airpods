@@ -419,18 +419,29 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
         }
     };
     // Pipe closed by either side, or a message too long: the channel closes.
-    while let Ok(Ok(m)) = next.recv() {
-        if m.is_empty() {
-            break;
-        }
-        match aap::ToService::decode(&m) {
-            Ok(aap::ToService::Packet(p)) => {
-                if !host.send(&channel, p) {
+    loop {
+        match next.recv() {
+            Ok(Ok(m)) if !m.is_empty() => match aap::ToService::decode(&m) {
+                Ok(aap::ToService::Packet(p)) => {
+                    if !host.send(&channel, p) {
+                        break;
+                    }
+                }
+                Ok(_) => host.on_voice_message(&channel, &m),
+                Err(_) => {
+                    log::warn!(target: "aap", "malformed message from app; closing channel");
                     break;
                 }
+            },
+            Ok(Ok(_)) => break,
+            Ok(Err(e)) => {
+                log::info!(target: "aap", "app pipe disconnected unexpectedly ({e}); closing channel gracefully");
+                break;
             }
-            Ok(_) => host.on_voice_message(&channel, &m),
-            Err(_) => break,
+            Err(_) => {
+                log::info!(target: "aap", "app pipe reader ended; closing channel gracefully");
+                break;
+            }
         }
     }
     drop(next);
@@ -937,6 +948,27 @@ mod tests {
 
         stop.cancel();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn review_pipe_app_gone_or_malformed_after_mic_start() {
+        for malformed in [true,false] {
+            let name = unique("aap-review");
+            let host = Arc::new(FakeAap::default());
+            let stop = StopToken::new();
+            let t = AapPipeServer::new(Arc::clone(&host)).run_on(&name, TEST_SDDL, &stop).unwrap();
+            let client = Client::open(&name);
+            client.send(&aap::hello(ADDRESS));
+            assert_eq!(client.recv_ok(), [aap::OPEN_RESULT, 0, 0, 0, 0]);
+            client.send(&aap::ToService::Packet(&[4,0,4,0,0x58,0,0,0,9,0,3,1]).encode());
+            eventually("mic", || lock(&host.packets).len() == 1);
+            if malformed { client.send(&[aap::VOICE_CONTROL]); client.expect_closed(); }
+            drop(client);
+            eventually("closed", || host.closed.load(Ordering::SeqCst) == 1);
+            stop.cancel();
+            t.join().unwrap();
+            assert_eq!(host.closed.load(Ordering::SeqCst),1);
+        }
     }
 
     #[test]

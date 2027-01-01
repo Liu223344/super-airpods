@@ -7,7 +7,7 @@
 - 首次或 `Cargo.lock` 变更后拉依赖：`cargo fetch --locked`。Rune 等 git 依赖需走代理 `http://127.0.0.1:7897`（`HTTPS_PROXY`）。
 - 只编译不打包：`cargo build --locked --workspace`，约 8 分钟；产物在 `target\debug\`：`wair-pods.exe`（应用）、`wair-service.exe`（后台服务）。
 - 测试：`cargo test --locked --workspace`。
-- 完整出安装包：`.\build.ps1`。会先构建 FFmpeg、RNNoise、DeepFilter、WebRTC APM 等原生 DLL 与麦克风模型（需联网下载模型），最后用 Inno Setup 6 打包为 `dist\wair-pods-Setup.exe`；加 `-SkipNative` 可复用 `.build\native\bin`。`build.ps1` 的 `$Version` 必须与 `Cargo.toml` 的 `[workspace.package] version` 一致。
+- 完整出安装包：`.\build.ps1`。会先构建 FFmpeg、RNNoise、DeepFilter、WebRTC APM 等原生 DLL 与麦克风模型（需联网下载模型），最后用 Inno Setup 6 打包为 `dist\super-airpods.exe`；加 `-SkipNative` 可复用 `.build\native\bin`。`build.ps1` 的 `$Version` 必须与 `Cargo.toml` 的 `[workspace.package] version` 一致。
 - 运行：直接执行 `target\debug\wair-pods.exe`。
 - 首次编译可能偶发 `rustc` 崩溃（`STATUS_STACK_BUFFER_OVERRUN`，如编译 `windows` crate 时），重跑即可。
 

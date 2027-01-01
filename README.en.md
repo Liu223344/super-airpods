@@ -150,6 +150,36 @@ The service uses WinUSB and a virtual adapter to return Bluetooth access to Wind
 3. If the app cannot open, use **Windows Settings → Apps → Installed apps** (Apps & features on Windows 10). Uninstall **super-airpods** or its older name **wair-pods**. The uninstaller attempts to restore the original Bluetooth driver.
 4. Restart and check Bluetooth. If problems persist, note the Device Manager error and use the Bluetooth driver supplied by your PC manufacturer.
 
+## CLI and MCP
+
+Start the matching `wair-pods.exe` in the same Windows logon session. Run these examples from the repository root or use `wair-cli.exe` in the installation folder.
+
+```powershell
+.\target\debug\wair-cli.exe devices
+.\target\debug\wair-cli.exe connect 001122334455  # Use the address returned by devices
+.\target\debug\wair-cli.exe status
+.\target\debug\wair-cli.exe battery
+.\target\debug\wair-cli.exe mode anc              # off, transparency, adaptive, anc
+.\target\debug\wair-cli.exe disconnect
+```
+
+Device commands write JSON to stdout. Exit code 0 means a successful query or submitted request, 1 an operation error, and 2 invalid arguments. Check `status` after an asynchronous connection or disconnection. A disconnected pair returns `connected: false`. Unknown levels are `null` and `batteryCached` marks readings carried over from the previous session.
+
+For an MCP client with stdio support, set the absolute path to the executable. This example uses the default installation folder.
+
+```json
+{
+  "mcpServers": {
+    "super-airpods": {
+      "command": "C:\\Program Files\\wair-pods\\wair-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Available tools include `list_devices`, `get_status`, `get_battery`, `connect`, `disconnect`, `set_listening_mode`.
+
 ## Building from source
 
 Use Windows x64, stable Rust with the MSVC toolchain, the Windows SDK and Inno Setup 6. The packaging script builds the native audio libraries and downloads the required models.

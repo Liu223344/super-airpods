@@ -29,6 +29,8 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, Wa
 
 use crate::wide;
 
+pub mod tray;
+
 /// Read and write data and attributes plus SYNCHRONIZE: exactly what the pipe's ACL grants
 /// interactive users. GENERIC_WRITE would also ask for FILE_APPEND_DATA (creating pipe
 /// instances) and be refused.
