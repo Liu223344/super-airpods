@@ -134,6 +134,9 @@ struct Signals {
     first_setting: bool,
     keys_replies: u32,
     heart_rate_readings: u32,
+    pose_samples: u64,
+    tracking_starting: bool,
+    tracking_cancelled: bool,
     ear_changes: u32,
     neither_worn: bool,
 }
@@ -176,6 +179,8 @@ struct Inner {
     write_gate: Mutex<()>,
     stem_gate: Mutex<()>,
     hearing_gate: Mutex<()>,
+    // The matching stop command stays pending until its write succeeds.
+    tracking_stop: Mutex<Option<&'static [u8]>>,
     heart_rate: Mutex<Option<HeartRun>>,
     saves: Mutex<Saves>,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -243,6 +248,7 @@ impl Session {
             write_gate: Mutex::new(()),
             stem_gate: Mutex::new(()),
             hearing_gate: Mutex::new(()),
+            tracking_stop: Mutex::new(None),
             heart_rate: Mutex::new(None),
             saves: Mutex::new(Saves::default()),
             threads: Mutex::new(Vec::new()),
@@ -427,15 +433,68 @@ impl Session {
     pub fn set_media_assist_calls(&self, on: bool) -> Result<bool, CommandError> { self.inner.set_hearing_modes(None, Some(on), None) }
     pub fn set_media_assist_media(&self, on: bool) -> Result<bool, CommandError> { self.inner.set_hearing_modes(None, None, Some(on)) }
 
-    /// Selects the LibrePods standard head-tracking stream for this session.
-    pub fn set_head_tracking(&self, on: bool) -> bool {
-        let packet: &[u8] = if on { &aap::HEAD_TRACKING_START } else { &aap::HEAD_TRACKING_STOP };
-        let ok = self.inner.write(packet);
-        if !on && ok {
-            lock(&self.inner.state).head_pose = None;
-        }
+    /// Wait for a fresh sample, independently of the UI and audio feed. A successful
+    /// transport write alone does not mean this model supports the motion service.
+    pub fn set_head_tracking(&self, on: bool, starting: impl FnOnce()) -> bool {
+        self.inner.signal(|s| {
+            s.tracking_starting = on;
+            s.tracking_cancelled = false;
+        });
+        if on { starting(); }
+        let ok = self.switch_tracking(on);
+        self.inner.signal(|s| s.tracking_starting = false);
         ok
     }
+
+    pub fn tracking_starting(&self) -> bool { lock(&self.inner.signals).tracking_starting }
+
+    pub fn tracking_cancelled(&self) -> bool { lock(&self.inner.signals).tracking_cancelled }
+
+    pub fn cancel_tracking_start(&self) {
+        self.inner.signal(|s| s.tracking_cancelled = s.tracking_starting);
+    }
+
+    fn switch_tracking(&self, on: bool) -> bool {
+        let inner = &self.inner;
+        let mut pending = lock(&inner.tracking_stop);
+        if let Some(stop) = *pending {
+            if !inner.write(stop) {
+                return false;
+            }
+            *pending = None;
+        }
+        lock(&inner.state).head_pose = None;
+        if !on {
+            return true;
+        }
+        // SoundStage requests connection ownership before subscribing on Windows.
+        if !inner.write(&aap::setting(0x06, 1, 0)) || !matches!(inner.wait_for(inner.timings.ms(350), |s| s.tracking_cancelled), Ok(false)) {
+            return false;
+        }
+        let streams: [(&[u8], &'static [u8]); 2] = [
+            (&aap::ALT_TRACKING_START, &aap::ALT_TRACKING_STOP),
+            (&aap::HEAD_TRACKING_START, &aap::HEAD_TRACKING_STOP),
+        ];
+        for (start, stop) in streams {
+            let before = lock(&inner.signals).pose_samples;
+            if !inner.write(start) {
+                return false;
+            }
+            *pending = Some(stop);
+            let received = inner.wait_for(inner.timings.ms(2000), |s| s.pose_samples != before || s.tracking_cancelled);
+            if matches!(received, Ok(true)) && !self.tracking_cancelled() {
+                return true;
+            }
+            if !inner.write(stop) {
+                return false;
+            }
+            *pending = None;
+            if self.tracking_cancelled() { break; }
+        }
+        false
+    }
+
+    pub fn tracking_stop_pending(&self) -> bool { lock(&self.inner.tracking_stop).is_some() }
 
     /// Starts (3 attempts of 12 s each for a first reading) or stops the heart-rate stream. A stop
     /// waits for a running start, so the last call wins.
@@ -625,6 +684,9 @@ impl Inner {
         }
         let now = self.now_ms();
         let change = self.update(|st| aap::apply(p, st, now));
+        if change.contains(Change::HEAD_POSE) {
+            self.signal(|s| s.pose_samples += 1);
+        }
         if change.contains(Change::HEART_RATE) {
             self.signal(|s| s.heart_rate_readings += 1);
         }

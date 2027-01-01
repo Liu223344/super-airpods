@@ -173,6 +173,7 @@ pub struct Live {
     pub heart_rate_on: bool,
     /// Spatial audio mode: Off, Fixed, or HeadTracked (follows the laptop).
     pub spatial_mode: SpatialMode,
+    pub tracking_starting: bool,
     pub spatial_status: SpatialStatus,
     /// Latest raw head-tracking pose (degrees) while `HeadTracked` is active.
     pub head_pose: Option<HeadPose>,
@@ -834,6 +835,7 @@ impl Core {
             session.filter(|s| attached == Some(s.address())).map(|s| {
                 let advert = self.exact(s.address(), Instant::now());
                 let mut live = live_from_state(&s.state(), &self.spatial, advert);
+                live.tracking_starting = s.tracking_starting();
                 if live.spatial_mode != SpatialMode::Off {
                     live.spatial_status = match self.media() {
                         Some(m) if m.apo_active() => SpatialStatus::SystemActive,
@@ -1569,27 +1571,37 @@ impl Core {
     pub fn set_spatial_mode(&self, mode: SpatialMode) {
         let Some(session) = self.session() else { return };
         let address = session.address();
+        if mode != SpatialMode::HeadTracked {
+            session.cancel_tracking_start();
+        }
         if !self.media().is_some_and(|media| media.request_spatial_mode(session, mode)) {
             self.toast(Toast::SpatialModeFailed, address);
         }
     }
 
-    /// Serialize requests on the audio worker without holding the snapshot lock during I/O.
-    pub(crate) fn apply_spatial_mode(&self, session: &Arc<Session>, mode: SpatialMode) -> bool {
+    /// Only the control worker writes tracking commands. Never hold snapshot locks during I/O.
+    pub(crate) fn apply_spatial_mode(&self, session: &Arc<Session>, mode: SpatialMode) {
         let mut current = self.spatial_settings().0;
-        if !change_spatial_mode(&mut current, mode, |on| session.set_head_tracking(on)) {
-            self.toast(Toast::SpatialModeFailed, session.address());
-            return false;
+        let success = change_spatial_mode(&mut current, mode, |on| session.set_head_tracking(on, || self.mark()));
+        if !success && session.tracking_stop_pending() {
+            // Even cleanup after a first-frame timeout can fail. Keep Stop retryable.
+            current = SpatialMode::HeadTracked;
         }
-        let Some(rt) = self.runtime() else { return false };
+        let Some(rt) = self.runtime() else { return };
         let mut spatial = lock(&self.spatial);
         if !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, session)) {
-            return false;
+            return;
         }
         spatial.0 = current;
         drop(spatial);
+        crate::logging::diagnostic(&format!("spatial request={mode:?} confirmed={current:?} success={success}"));
+        if !success && (!session.tracking_cancelled() || session.tracking_stop_pending()) {
+            self.toast(Toast::SpatialModeFailed, session.address());
+        }
+        if let Some(media) = self.media() {
+            media.spatial_changed(session.address());
+        }
         self.mark();
-        true
     }
 
     pub(crate) fn spatial_settings(&self) -> (SpatialMode, HeadPose) {
@@ -1671,6 +1683,7 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(Spatial
         heart_suggestion: st.heart_suggestion,
         heart_inferred: st.heart_inferred,
         spatial_mode,
+        tracking_starting: false,
         spatial_status: SpatialStatus::Idle,
         head_pose: st.head_pose.filter(|_| spatial_mode == SpatialMode::HeadTracked),
         head_zero,

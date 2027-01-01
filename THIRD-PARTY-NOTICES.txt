@@ -40,6 +40,11 @@ LibrePods (AirPods tracking commands and packet recognition adapted to Rust, ori
   Source:    https://github.com/librepods-org/librepods/tree/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods
              bluetooth/AACPManager.kt, data/Packets.kt, utils/HeadOrientation.kt
 
+SoundStage for AirPods (LibrePods alternate tracking commands and startup sequence)
+  License:   GPL-3.0 (GPL version 3 in LICENSE.txt)
+  Source:    https://github.com/capriqqw/soundstage-for-airpods/tree/114143c27670275a5ef6336b91047d84b8a16eb5/src
+             SoundStage.Core/AacpPacketFactory.cs, SoundStage.App/MainWindow.xaml.cs
+
 FFmpeg 7.1.5
   Files:     avcodec-61.dll, avutil-59.dll, swresample-5.dll
   Copyright: Copyright (c) the FFmpeg developers (https://ffmpeg.org)

@@ -445,6 +445,9 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
             pick_spatial_mode,
         ));
 
+    if live.tracking_starting {
+        block = block.child(text(t("spatial.waitingPose")).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
+    }
     if live.spatial_mode != SpatialMode::Off {
         let status = match live.spatial_status {
             SpatialStatus::Idle => "spatial.idle",

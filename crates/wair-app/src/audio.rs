@@ -42,8 +42,7 @@ enum Feed {
     Detached(u64),
     /// An event of the attached session that ear pause, ducking or the mic pipeline reads.
     Changed(u64, Change),
-    /// Serialize sensor commands and posture updates on the same worker.
-    Spatial { address: u64, request: Option<(Arc<Session>, SpatialMode)> },
+    Spatial(u64),
     PairsChanged,
     /// Limited mode: the pair Windows has linked, with no session.
     Linked(Option<u64>),
@@ -178,6 +177,7 @@ pub struct Media {
     apo_active: AtomicBool,
     tx: Sender<Feed>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    modes: Sender<(Arc<Session>, SpatialMode)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -205,7 +205,24 @@ impl Media {
                 core.toast_attached(Toast::LowLatencyFailed);
             }
         });
+        // Waiting for the first motion frame must never stall playback or pose refreshes.
+        let (modes, requests) = mpsc::channel::<(Arc<Session>, SpatialMode)>();
+        if let Err(e) = thread::Builder::new().name("spatial-control".into()).spawn(move || {
+            while let Ok((mut session, mut mode)) = requests.recv() {
+                // Only the latest selection matters after a slow Bluetooth transaction.
+                while let Ok(latest) = requests.try_recv() {
+                    (session, mode) = latest;
+                }
+                let Some(core) = backend::get() else { continue };
+                if core.session().is_some_and(|s| Arc::ptr_eq(&s, &session)) {
+                    core.apply_spatial_mode(&session, mode);
+                }
+            }
+        }) {
+            log::error!("spatial control: {e}");
+        }
         let media = Arc::new(Self {
+            modes,
             mixer,
             mic,
             ear_pause: EarPause::start_windows(wair_win::audio::is_default_output),
@@ -241,11 +258,11 @@ impl Media {
     }
 
     pub fn spatial_changed(&self, address: u64) {
-        self.post(Feed::Spatial { address, request: None });
+        self.post(Feed::Spatial(address));
     }
 
     pub fn request_spatial_mode(&self, session: Arc<Session>, mode: SpatialMode) -> bool {
-        self.tx.send(Feed::Spatial { address: session.address(), request: Some((session, mode)) }).is_ok()
+        self.modes.send((session, mode)).is_ok()
     }
 
     /// A mic packet, call audio, or the HD voice link's state or data of the attached session:
@@ -335,17 +352,12 @@ impl Media {
                     self.ducker.detached(a);
                     self.keep_alive.detached(a);
                 }
-                Feed::Spatial { address, request } => {
+                Feed::Spatial(address) => {
                     if fed != Some(address) {
                         continue;
                     }
                     let Some(core) = backend::get() else { continue };
                     let Some(session) = core.session().filter(|s| s.address() == address) else { continue };
-                    if let Some((source, mode)) = request
-                        && (!Arc::ptr_eq(&source, &session) || !core.apply_spatial_mode(&session, mode))
-                    {
-                        continue;
-                    }
                     let (mode, zero) = core.spatial_settings();
                     let raw = session.state().head_pose;
                     self.spatial_tick(address, &mut spatial, Some(listener_pose(mode, raw, zero)));
