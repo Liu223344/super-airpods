@@ -1188,6 +1188,7 @@ fn adaptive_available(s: &PopupState, address: u64) -> bool {
 }
 
 fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
+    tx.instant();
     if !adaptive_available(s, address) || d.cancelled() {
         s.adaptive_drag = None;
         s.dragging = false;
@@ -1201,7 +1202,6 @@ fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
     }
     let Some(gesture) = s.adaptive_drag.as_mut().filter(|g| g.address == address) else { return };
     gesture.update(d.dx);
-    tx.instant();
     if !matches!(d.phase, Phase::Up) { return; }
     let level = gesture.preview;
     s.adaptive_drag = None;
@@ -1220,23 +1220,21 @@ fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
     }));
 }
 
-const MODE_DIAMETER: f32 = 42.0;
-
-fn adaptive_track(level: u8, width: f32, p: &Pal) -> El {
-    let radius = MODE_DIAMETER / 2.0;
-    let x = (width - MODE_DIAMETER) * f32::from(level) / 100.0;
-    let mut track = el().key("adaptive-track").size(width, MODE_DIAMETER).radius(radius)
+/// The 44-point thumb travels 100 points, one point per setting.
+fn adaptive_track(level: u8, pressed: bool, p: &Pal) -> El {
+    let x = 2.0 + f32::from(level);
+    let mut track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
         .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
-    for (left, symbol) in [(radius - 8.0, &ui::NC_TRANSPARENCY), (width - radius - 8.0, &ui::NC_ANC)] {
-        let gap = (left + 8.0 - (x + radius)).abs() - (radius + 8.0);
-        let opacity = 0.29 * (gap / 6.0).clamp(0.0, 1.0);
-        track = track.child(el().absolute(left, radius - 8.0).size(16.0, 16.0)
-            .child(icon(symbol, 16.0).color(p.ink.alpha(opacity))));
+    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (119.0, &ui::NC_ANC)] {
+        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
+            .child(icon(symbol, 16.0).color(p.ink.alpha(0.29))));
     }
-    track.child(el().key("adaptive-thumb").absolute(x, 0.0).size(MODE_DIAMETER, MODE_DIAMETER).radius(radius).center()
+    track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(44.0, 38.0).radius(19.0).center()
         .fill(p.card_solid)
+        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
         // Match the selected mode button over an opaque base so the rail does not bleed through.
-        .child(el().size(MODE_DIAMETER, MODE_DIAMETER).radius(radius).center().fill(ui::blue().alpha(0.16))
+        .child(el().size(44.0, 38.0).radius(19.0).center()
+            .fill(ui::blue().alpha(if pressed { 0.42 } else { 0.16 }))
             .child(icon(&ui::NC_ADAPTIVE, 20.0).color(ui::blue()))))
 }
 
@@ -1271,14 +1269,27 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     } else {
         return c;
     };
-    let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
+    let gesture = s.adaptive_drag.filter(|g| g.address == address && !locked);
+    let preview = gesture.and_then(|g| g.preview);
     let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
-    let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
-        && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
-    let width = ART_W / enabled.len() as f32;
-    // Keep equal columns. Only the rail extends into the gaps between circles.
-    let rail_w = (2.0 * width - MODE_DIAMETER).min(128.0);
+    // Reserve the same columns even when the rail is hidden, so switching
+    // modes never moves the buttons or their hit areas under the pointer.
+    let has_adaptive = enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
+    let track = has_adaptive && !locked && selected == Some(crate::ListeningMode::Adaptive);
+    let count = enabled.len();
+    const BUTTON: f32 = 42.0;
+    const ADAPTIVE_W: f32 = 148.0;
+    let off_w = if count == 3 { 0.0 } else { 48.0 };
+    let side_w = (ART_W - off_w - ADAPTIVE_W) / 2.0;
+    let inset = (side_w - BUTTON) / 2.0;
     let buttons = enabled.into_iter().map(|(mode, key)| {
+        let width = if has_adaptive {
+            match mode {
+                crate::ListeningMode::Off => off_w,
+                crate::ListeningMode::Adaptive => ADAPTIVE_W,
+                _ => side_w,
+            }
+        } else { ART_W / count as f32 };
         let on = selected == Some(mode);
         let title = t(key);
         let tint = if on { ui::blue() } else { p.ink.alpha(0.75) };
@@ -1301,22 +1312,21 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
         } else { button };
         if adaptive {
             let caption = match level {
-                Some(v) => format!("{title} {v}%"),
+                Some(v) => format!("{title}  {v}%"),
                 _ => title,
             };
-            return button.child(el().size(width, MODE_DIAMETER)
-                    .child(adaptive_track(level.unwrap_or(50), rail_w, p).absolute((width - rail_w) / 2.0, 0.0)))
+            return button.child(adaptive_track(level.unwrap_or(50), gesture.is_some() && s.dragging, p))
                 .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
         }
-        button.child(el().size(MODE_DIAMETER, MODE_DIAMETER).radius(MODE_DIAMETER / 2.0).center()
+        button.child(el().size(BUTTON, BUTTON).radius(BUTTON / 2.0).center()
                 .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
     let mut modes = row().key("listening").w(ART_W).center();
     if track {
-        modes = modes.child(el().key("mode-rail").absolute(ART_W - 2.5 * width - MODE_DIAMETER / 2.0, 0.0)
-            .size(2.0 * width + MODE_DIAMETER, MODE_DIAMETER).radius(MODE_DIAMETER / 2.0).fill(p.subtle));
+        modes = modes.child(el().key("mode-rail").absolute(off_w + inset, 0.0)
+            .size(ART_W - off_w - 2.0 * inset, BUTTON).radius(BUTTON / 2.0).fill(p.subtle));
     }
     let modes = modes.children(buttons);
     if locked {
@@ -1387,18 +1397,19 @@ fn failed(p: &Pal, linked: bool) -> El {
 
 pub type Scene = (&'static str, fn(&mut PopupState));
 
-fn adaptive_scene(s: &mut PopupState, level: u8) {
-    still(s, Demo::Nearby);
-    s.quick = true;
-    s.view = View::Connected;
-    s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(level) });
-}
-
 /// A demo's first state for a still picture (the README's): without the "simulated batteries" note.
 fn still(s: &mut PopupState, demo: Demo) {
     apply(s, demo);
     s.motion.pose = Pose::OPEN;
     s.preview = false;
+}
+
+fn adaptive_scene(s: &mut PopupState, pressed: bool) {
+    still(s, Demo::Nearby);
+    s.quick = true;
+    s.view = View::Connected;
+    s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(67) });
+    s.dragging = pressed;
 }
 
 fn offline_scene(s: &mut PopupState, hovering: bool) {
@@ -1432,9 +1443,8 @@ pub const SCENES: &[Scene] = &[
         s.view = View::Connected;
         s.motion = CardMotion { from: Pose::OPEN, pose: Pose::OPEN, moving: true, tray_exit: true, ..Default::default() };
     }),
-    ("quick-adaptive", |s| adaptive_scene(s, 67)),
-    ("quick-adaptive-min", |s| adaptive_scene(s, 0)),
-    ("quick-adaptive-max", |s| adaptive_scene(s, 100)),
+    ("quick-adaptive", |s| adaptive_scene(s, false)),
+    ("quick-adaptive-pressed", |s| adaptive_scene(s, true)),
     ("quick", |s| { still(s, Demo::Nearby); s.quick = true; s.view = View::Connected; }),
     ("connected", |s| { still(s, Demo::Nearby); s.view = View::Connected; }),
     ("failed", |s| { still(s, Demo::Fails); s.view = View::Failed; }),
@@ -1467,7 +1477,7 @@ mod tests {
 
     #[test]
     fn tray_adaptive_button_click_drag_and_cancel() {
-        check_adaptive_controls(true, 112.5, 187.5);
+        check_adaptive_controls(true, 74.0, 174.0);
         check_adaptive_controls(false, 50.0, 150.0);
     }
 
@@ -1490,8 +1500,8 @@ mod tests {
         let y = 63.0;
         // Probe the side buttons at the same coordinates before and after
         // expanding, and select Adaptive near the left edge of its column.
-        let transparency_x = transparency_x + 12.0;
-        let anc_x = if allow_off { 250.5 } else { 238.0 };
+        let transparency_x = transparency_x - 12.0;
+        let anc_x = if allow_off { 274.0 } else { 262.0 };
         rt.pointer_down(anc_x, y);
         rt.pointer_up(anc_x, y);
         rt.frame(0.005);
@@ -1501,12 +1511,14 @@ mod tests {
         rt.pointer_up(transparency_x, y);
         rt.frame(0.01);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
-        rt.pointer_down(x - 30.0, y);
-        rt.pointer_up(x - 30.0, y);
+        rt.pointer_down(x - 60.0, y);
+        rt.pointer_up(x - 60.0, y);
         rt.frame(0.02);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Adaptive));
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(50));
         rt.pointer_down(x, y);
+        rt.frame(0.03);
+        assert!(rt.state.dragging && rt.state.adaptive_drag.unwrap().preview.is_none());
         rt.pointer_move(x - 41.0, y);
         rt.frame(0.04);
         assert_eq!(rt.state.adaptive_drag.unwrap().preview, Some(13));
