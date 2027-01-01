@@ -139,11 +139,21 @@ impl HeadPose {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeartEar {
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HeartRateStatus {
     #[default]
     Off,
     Starting,
     Streaming,
+    /// Both buds are confirmed out. Resume on wear without changing the saved switch.
+    Paused,
     /// No sensor reading after every start attempt.
     NoReading,
     /// A start packet could not be written.
@@ -197,6 +207,9 @@ pub struct DeviceState {
     /// Conversation-awareness level (0x4B byte 9).
     pub conversation_level: Option<u8>,
     pub heart_rate: HeartRateStatus,
+    /// Single-ear inference at the last sample. Never treat the primary bud as a sensor ID.
+    pub heart_inferred: Option<HeartEar>,
+    pub heart_suggestion: Option<HeartEar>,
     pub heart_rate_bpm: Option<u8>,
     pub heart_rate_confidence: u8,
     /// A heart-rate reading arrived at least once in this session.
@@ -235,6 +248,8 @@ impl DeviceState {
             secondary_ear: None,
             conversation_level: None,
             heart_rate: HeartRateStatus::Off,
+            heart_inferred: None,
+            heart_suggestion: None,
             heart_rate_bpm: None,
             heart_rate_confidence: 0,
             heart_rate_available: false,
@@ -314,6 +329,13 @@ impl DeviceState {
     pub fn setting(&self, id: u8) -> Option<u8> { Some(self.raw(id)).filter(|&v| v != NOT_REPORTED) }
 
     pub fn listening_mode(&self) -> Option<ListeningMode> { ListeningMode::from_u8(self.raw(setting::LISTENING_MODE)) }
+
+    /// For display only. Never treat a previous session as a live report or a command.
+    pub fn pending_mode_hint(&self) -> Option<ListeningMode> {
+        if self.listening_mode().is_some() || self.initial_report_done() { return None; }
+        self.previous.as_ref().and_then(|s| s.listening_mode())
+            .or_else(|| self.remembered_settings.listening_mode.and_then(ListeningMode::from_u8))
+    }
     pub fn ear_detection(&self) -> Option<bool> { self.flag(setting::EAR_DETECTION) }
     pub fn conversation_awareness(&self) -> Option<bool> { self.flag(setting::CONVERSATION_AWARENESS) }
     pub fn personalized_volume(&self) -> Option<bool> { self.flag(setting::PERSONALIZED_VOLUME) }
@@ -356,7 +378,44 @@ impl DeviceState {
     pub fn media_assist_calls(&self) -> Option<bool> { self.media_assist_on(crate::aap::MEDIA_ASSIST_CALLS_OFFSET) }
     pub fn media_assist_media(&self) -> Option<bool> { self.media_assist_on(crate::aap::MEDIA_ASSIST_MEDIA_OFFSET) }
 
-    /// Heart rate may be started: reported, or in the model's baseline.
+    /// Missing or transitional ear reports must not stop an active stream.
+    pub fn neither_worn(&self) -> bool {
+        use EarStatus::{OutOfEar, InCase, Disconnected};
+        let out = |ear| matches!(ear, Some(OutOfEar | InCase | Disconnected));
+        out(self.primary_ear) && out(self.secondary_ear)
+    }
+
+    /// Only a running acquisition may feed history or the overlay. A late packet
+    /// can arrive after a stop request or while the pair is out of the ears.
+    pub fn accepts_heart_sample(&self) -> bool {
+        matches!(self.heart_rate, HeartRateStatus::Starting | HeartRateStatus::Streaming) && !self.neither_worn()
+    }
+
+    pub fn single_worn_ear(&self) -> Option<HeartEar> {
+        use EarStatus::{InEar, OutOfEar, InCase, Disconnected};
+        match (self.left_ear()?, self.right_ear()?) {
+            (InEar, OutOfEar | InCase | Disconnected) => Some(HeartEar::Left),
+            (OutOfEar | InCase | Disconnected, InEar) => Some(HeartEar::Right),
+            _ => None,
+        }
+    }
+
+    /// Wearing guidance only. RTBuddy doesn't give us a verified ear selector.
+    pub(crate) fn update_heart_guidance(&mut self) {
+        use HeartEar::{Left, Right};
+        let single = self.single_worn_ear();
+        if single != self.heart_inferred { self.heart_inferred = None; }
+        if (self.left_ear(), self.right_ear()) != (Some(EarStatus::InEar), Some(EarStatus::InEar)) {
+            self.heart_suggestion = single;
+            return;
+        }
+        if let (Some(l), Some(r)) = (self.left_battery().percent, self.right_battery().percent) {
+            if l.abs_diff(r) > 10 || (self.heart_suggestion.is_none() && l != r) {
+                self.heart_suggestion = Some(if l > r { Left } else { Right });
+            }
+        }
+    }
+
     pub fn heart_rate_supported(&self) -> bool { self.capabilities.has(Capabilities::HEART_RATE) }
 
     /// Pod settings this session reported or wrote, the rest from `fallback`.

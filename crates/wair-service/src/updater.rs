@@ -52,7 +52,8 @@ use crate::session_launcher;
 use crate::setup::STATE_KEY;
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/Liu223344/super-airpods/releases/latest";
-const ASSET_NAME: &str = "wair-pods-Setup.exe";
+const ASSET_NAME: &str = "super-airpods.exe";
+const LEGACY_ASSET: &str = "wair-pods-Setup.exe";
 /// "version|file|sha256"
 const STAGED_VALUE: &str = "UpdateStaged";
 /// "version|count"
@@ -254,14 +255,16 @@ impl Release {
     /// The release when it is newer than `installed` and has Setup.
     pub fn available(&self, installed: Version) -> Option<Version> {
         self.version.filter(|&v| {
-            let expected = format!("https://github.com/Liu223344/super-airpods/releases/download/{}/{ASSET_NAME}", self.tag);
-            v > installed && self.asset_url.as_deref() == Some(expected.as_str())
+            v > installed && [ASSET_NAME, LEGACY_ASSET].iter().any(|name| {
+                let expected = format!("https://github.com/Liu223344/super-airpods/releases/download/{}/{name}", self.tag);
+                self.asset_url.as_deref() == Some(expected.as_str())
+            })
                 && verified_source(self.asset_url.as_deref(), self.digest.as_deref()).is_some()
         })
     }
 }
 
-/// Reads `tag_name`, the `wair-pods-Setup.exe` asset's URL and digest, and `html_url`; a
+/// Reads `tag_name`, the preferred installer's URL and digest, and `html_url`; a
 /// missing `tag_name`, `assets` or asset `name` is an error, as in the C#.
 pub fn parse_release(text: &str) -> Result<Release, Error> {
     let root = json::parse(text).map_err(Error::Json)?;
@@ -275,7 +278,8 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
     let mut size = None;
     let mut digest = None;
     for asset in root.property("assets")?.array()? {
-        if asset.property("name")?.string()?.as_deref() == Some(ASSET_NAME) {
+        let name = asset.property("name")?.string()?;
+        if matches!(name.as_deref(), Some(ASSET_NAME | LEGACY_ASSET)) {
             size = match asset.try_property("size")? {
                 Some(json::Value::Number(n)) if *n > 0.0 => Some(*n as u64),
                 _ => None,
@@ -285,6 +289,7 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
                 Some(d) => d.string()?,
                 None => None,
             };
+            if name.as_deref() == Some(ASSET_NAME) { break; }
         }
     }
     let notes_url = match root.try_property("html_url")? {
@@ -936,7 +941,7 @@ fn percent(bytes: u64, size: Option<u64>) -> u8 {
     size.filter(|&n| n > 0).map_or(0, |n| ((bytes as u128 * 100 / n as u128).min(99)) as u8)
 }
 
-fn setup_path(version: Version) -> PathBuf { folder().join(format!("wair-pods-Setup-{version}.exe")) }
+fn setup_path(version: Version) -> PathBuf { folder().join(format!("super-airpods-{version}.exe")) }
 
 /// Manual actions are tied to a specific offer; timer checks never authorize installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1552,6 +1557,23 @@ mod tests {
         assert_eq!(r.available(Version::new(0, 5, 0)), Some(Version::new(0, 5, 1)));
         assert_eq!(r.available(Version::new(0, 5, 1)), None);
         assert_eq!(r.available(Version::new(0, 6, 0)), None);
+    }
+
+    #[test]
+    fn branded_installer_wins_in_either_order_and_requires_exact_url_and_digest() {
+        let branded = LATEST.replace(LEGACY_ASSET, ASSET_NAME);
+        let version = Version::new(0, 5, 0);
+        let r = parse_release(&branded).unwrap();
+        assert_eq!(r.available(version), Some(Version::new(0, 5, 1)));
+        let old = r#"{"name":"wair-pods-Setup.exe","browser_download_url":"https://invalid.example/legacy"}"#;
+        for both in [branded.replace("\"assets\": [", &format!("\"assets\": [{old},")),
+                     branded.replace("  ],", &format!(",{old}  ],"))] {
+            assert_eq!(parse_release(&both).unwrap(), r);
+        }
+        for bad in [branded.replace("github.com", "invalid.example"), branded.replace("sha256:", "bad:"),
+                    branded.replace("/download/v0.5.1/", "/download/v0.5.2/")] {
+            assert_eq!(parse_release(&bad).unwrap().available(version), None);
+        }
     }
 
     #[test]

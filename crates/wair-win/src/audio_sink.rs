@@ -118,6 +118,7 @@ pub fn connect(id: &str) -> Result<SinkStatus> {
                     };
                     if let Ok(mut m) = manager().lock()
                         && let Some(entry) = m.entries.get_mut(&id_owned)
+                        && entry.0.connection == *c
                     {
                         entry.0.status = mapped;
                     }
@@ -129,6 +130,7 @@ pub fn connect(id: &str) -> Result<SinkStatus> {
             let started = conn.Start();
             if let Err(e) = started {
                 let _ = conn.RemoveStateChanged(token);
+                let _ = conn.Close();
                 return Err(e);
             }
             if let Ok(mut m) = manager().lock() {
@@ -137,19 +139,25 @@ pub fn connect(id: &str) -> Result<SinkStatus> {
             conn
         }
     };
-    let result = conn.Open()?;
-    let status = map_open_status(result.Status()?);
-    if let Ok(mut m) = manager().lock() {
-        if status == SinkStatus::Connected {
-            if let Some(entry) = m.entries.get_mut(id) {
-                entry.0.status = SinkStatus::Connected;
-            }
-        } else if let Some(entry) = m.entries.remove(id) {
-            let _ = entry.0.connection.RemoveStateChanged(entry.0.token);
-            let _ = entry.0.connection.Close();
+    let result = conn.Open().and_then(|r| r.Status()).map(map_open_status);
+    let removed = {
+        let mut m = manager().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = m.entries.get_mut(id).filter(|e| e.0.connection == conn) else {
+            return Ok(SinkStatus::Disconnected);
+        };
+        if matches!(result, Ok(SinkStatus::Connected)) {
+            entry.0.status = SinkStatus::Connected;
+            None
+        } else {
+            m.entries.remove(id)
         }
+    };
+    // Close may synchronously notify StateChanged. Never hold the manager lock here.
+    if let Some(entry) = removed {
+        let _ = entry.0.connection.RemoveStateChanged(entry.0.token);
+        let _ = entry.0.connection.Close();
     }
-    Ok(status)
+    result
 }
 
 /// Closes the `AudioPlaybackConnection` for the given device ID, if open.

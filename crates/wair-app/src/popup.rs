@@ -517,13 +517,14 @@ fn schedule(s: &PopupState, tx: &mut Tx) {
 }
 
 fn connect(s: &mut PopupState, index: usize, tx: &mut Tx) {
+    let retry = s.view == View::Failed;
     s.active = index;
     s.view = View::Connecting;
     tx.wake_after(Duration::ZERO);
     if s.live {
         // The core's offer moves to Connecting, then to its result, through the next snapshots.
         if let (Some(core), Some(d)) = (backend::get(), s.devices.get(index)) {
-            if s.linked.contains(&d.address) { core.retry_control(d.address); } else { core.connect(d.address); }
+            if retry && s.linked.contains(&d.address) { core.retry_control(d.address); } else { core.connect(d.address); }
         }
         // Hold the card until the snapshots take over, however slow the attempt is.
         s.close_at = Some(Instant::now() + CONNECTING_CAP);
@@ -998,7 +999,14 @@ pub(crate) fn battery_row(d: &Device, width: f32, p: &Pal) -> El {
             .collect(),
     };
     let case_mark = if together { Mark::None } else { Mark::Glyph(&ui::CASE) };
-    let case = d.case.map(|b| battery(&t("battery.case"), case_mark, "popup.metaCase", b, p));
+    let case = d.case.map(|b| battery(&t("battery.case"), case_mark, "popup.metaCase", b, p))
+        .or_else(|| {
+            if d.art == "max" { return None; }
+            let (pct, age) = crate::battery_log::previous_case(d.address)?;
+            Some(col().gap(6.).items_center()
+                .child(icon(&ui::CASE, 24.).color(p.ink.alpha(0.6)))
+                .child(label(&tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]), 12., 550., p.ink.alpha(0.7))))
+        });
     let half = |key: &str| row().key(key.to_string()).w(width / 2.0).gap(16.0).center();
     match case {
         Some(case) => row().key("batteries").w(width)
@@ -1272,7 +1280,7 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
         let mode = if s.adaptive_drag.is_some() { crate::ListeningMode::Adaptive } else { crate::ListeningMode::Transparency };
         (crate::MODES.to_vec(), Some(mode))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
-        (crate::available_modes(live.caps), live.listening_mode)
+        (crate::available_modes(live.caps), live.listening_mode.or(live.mode_hint))
     } else {
         (Vec::new(), None)
     };

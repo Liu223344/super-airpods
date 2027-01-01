@@ -529,7 +529,10 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
 }
 
 /// Heart rate (AirPods Pro 3): the switch, then the reading (or the wait for one) and the note.
-fn heart_rate_rows(live: &Live) -> Vec<El> {
+fn heart_rate_rows(live: &Live, preference: wair_core::device::HeartEar) -> Vec<El> {
+    use wair_core::device::HeartEar::{Auto, Left, Right};
+    use wair_core::device::HeartRateStatus::{Paused, NoReading};
+    const EARS: [wair_core::device::HeartEar; 3] = [Auto, Left, Right];
     if !live.caps.has(Capabilities::HEART_RATE) {
         return Vec::new();
     }
@@ -547,13 +550,34 @@ fn heart_rate_rows(live: &Live) -> Vec<El> {
                 .role("text").label(tf("hr.a11y", &[("bpm", &bpm.to_string())]))
                 .child(label(&bpm.to_string(), 28.0, 650.0, ui::ink()))
                 .child(label(&t("hr.unit"), 13.0, 600.0, ui::ink().alpha(0.6)).pb(5.0)),
-            None => label(&t("hr.waiting"), 14.0, 500.0, ui::ink().alpha(0.6)),
+            None => label(&t(match live.heart_status { Paused => "hr.paused", NoReading => "hr.backoff", _ => "hr.waiting" }), 14.0, 500.0, ui::ink().alpha(0.6)),
         };
         let heart = icon(&ui::HEART, 18.0).color(Color::srgb_u8(0xFF, 0x37, 0x5F));
         rows.push(col().key("heart-rate-reading").w_full().px(16.0).pt(2.0).pb(12.0).gap(8.0)
             .child(row().gap(10.0).center_y().child(heart).child(reading))
+            .child(label(&t(match (live.heart_rate, live.heart_inferred) {
+                (Some(_), Some(Left)) => "hr.fromLeft",
+                (Some(_), Some(Right)) => "hr.fromRight",
+                (Some(_), _) => "hr.unconfirmed",
+                _ if live.heart_status == Paused => "hr.resume",
+                _ if live.heart_status == NoReading => "hr.retryHint",
+                _ => "hr.awaitingSource",
+            }), 12.5, 550.0, ui::ink().alpha(0.7)).wrap())
             .child(label(&t("hr.note"), 12.0, 500.0, ui::ink().alpha(0.5)).wrap()));
     }
+    let suggested = if preference == Auto { live.heart_suggestion } else { Some(preference) };
+    let title = t(match suggested {
+        Some(Left) => "hr.preferLeft",
+        Some(Right) => "hr.preferRight",
+        _ => "hr.preference",
+    });
+    rows.push(choice_row("heart-ear", &title, &t("hr.earHint"),
+        &names(&["mic.automatic", "battery.leftBud", "battery.rightBud"]),
+        EARS.iter().position(|e| *e == preference), |s, i| {
+            let ear = EARS[i];
+            s.snap.prefs.heart_ear = ear;
+            command(move |c| c.set_heart_preference(ear));
+        }));
     rows
 }
 
@@ -917,7 +941,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     let mut heart = Vec::new();
     let supported = !limited && (pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE))
         || live.is_some_and(|l| l.caps.has(Capabilities::HEART_RATE)));
-    if supported && let Some(live) = live { heart.extend(heart_rate_rows(live)); }
+    if supported && let Some(live) = live { heart.extend(heart_rate_rows(live, s.snap.prefs.heart_ear)); }
     heart.push(nav_row("history-link", &t("history.title"), Some(&t("history.link")), Page::History));
     if supported { heart.extend(heart_overlay_rows(&prefs.heart_overlay)); }
     let detail = if supported { t("settings.heartHint") } else { t("history.title") };
@@ -954,7 +978,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     ];
     out = out.child(section(s, "connection", &t("settings.connection"), &t("settings.connectionHint"), &ui::POWER, connection, p))
         .child(section(s, "appearance", &t("settings.appearance"), &t("settings.appearanceHint"), &ui::MIXER, appearance, p))
-        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service), p));
+        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service, s.spinner_time), p));
     vec![out.child(uninstall_row(s.uninstall, service.update_busy() || s.timeline.busy(), p))]
 }
 

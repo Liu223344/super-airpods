@@ -82,6 +82,19 @@ pub fn start() {
     });
 }
 
+// Do not fill chart gaps or infer that the case is still charging.
+fn latest_case(book: &Book, now: u64) -> Option<(u8, u64)> {
+    book.range(now.saturating_sub(1439)..=now).rev().find_map(|(&at, row)| {
+        let level = row[2] & 127;
+        (level <= 100).then_some((level, now - at))
+    })
+}
+
+pub fn previous_case(address: u64) -> Option<(u8, u64)> {
+    let all = DATA.get()?.lock().unwrap_or_else(|e| e.into_inner());
+    latest_case(all.get(&address)?, minute())
+}
+
 pub type Samples = [Option<(u8,bool)>; 60];
 
 pub fn samples(address: u64, part: usize, width: u64) -> Samples {
@@ -102,6 +115,19 @@ fn aggregate(book: &Book, now: u64, part: usize, width: u64) -> Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_case_ignores_missing_future_and_expired_samples() {
+        let mut book = Book::new();
+        merge(&mut book, 100, [90, 80, 128 + 61, 255]);
+        merge(&mut book, 101, [80, 70, 255, 255]);
+        assert_eq!(latest_case(&book, 101), Some((61, 1)));
+        assert_eq!(latest_case(&book, 99), None);
+        assert_eq!(latest_case(&book, 1540), None);
+        merge(&mut book, 102, [80, 70, 0, 255]);
+        assert_eq!(latest_case(&book, 102), Some((0, 0)));
+        assert_eq!(book[&101][2], MISSING);
+    }
+
     #[test]
     fn chart_preserves_gaps_and_selects_the_latest_reading_for_each_part() {
         let mut book = Book::new();
