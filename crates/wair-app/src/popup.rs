@@ -1270,8 +1270,10 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     };
     let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
     let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
-    let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
-        && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
+    // Reserve the same columns even when the rail is hidden, so switching
+    // modes never moves the buttons or their hit areas under the pointer.
+    let has_adaptive = enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
+    let track = has_adaptive && !locked && selected == Some(crate::ListeningMode::Adaptive);
     let count = enabled.len();
     const BUTTON: f32 = 42.0;
     const ADAPTIVE_W: f32 = 148.0;
@@ -1279,7 +1281,7 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let side_w = (ART_W - off_w - ADAPTIVE_W) / 2.0;
     let inset = (side_w - BUTTON) / 2.0;
     let buttons = enabled.into_iter().map(|(mode, key)| {
-        let width = if track {
+        let width = if has_adaptive {
             match mode {
                 crate::ListeningMode::Off => off_w,
                 crate::ListeningMode::Adaptive => ADAPTIVE_W,
@@ -1469,7 +1471,7 @@ mod tests {
 
     #[test]
     fn tray_adaptive_button_click_drag_and_cancel() {
-        check_adaptive_controls(true, 132.0, 187.5);
+        check_adaptive_controls(true, 74.0, 174.0);
         check_adaptive_controls(false, 50.0, 150.0);
     }
 
@@ -1490,14 +1492,21 @@ mod tests {
         let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         let y = 63.0;
-        // Transparency must remain clickable before the slider expands.
+        // Probe the side buttons at the same coordinates before and after
+        // expanding, and select Adaptive near the left edge of its column.
+        let transparency_x = transparency_x - 12.0;
+        let anc_x = if allow_off { 274.0 } else { 262.0 };
+        rt.pointer_down(anc_x, y);
+        rt.pointer_up(anc_x, y);
+        rt.frame(0.005);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
         rt.pointer_down(transparency_x, y);
         assert!(!rt.state.dragging);
         rt.pointer_up(transparency_x, y);
         rt.frame(0.01);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
+        rt.pointer_down(x - 60.0, y);
+        rt.pointer_up(x - 60.0, y);
         rt.frame(0.02);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Adaptive));
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(50));
@@ -1519,10 +1528,13 @@ mod tests {
         rt.frame(0.12);
         assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
-        rt.pointer_down(274.0, y);
-        rt.pointer_up(274.0, y);
+        rt.pointer_down(anc_x, y);
+        rt.pointer_up(anc_x, y);
         rt.frame(0.14);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.15);
         rt.pointer_down(transparency_x, y);
         rt.pointer_up(transparency_x, y);
         rt.frame(0.16);
