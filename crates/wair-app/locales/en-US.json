@@ -549,6 +549,7 @@
     "lang.noMatch": "No languages match \"{query}\".",
     "lang.foot": "Arabic, Hebrew and Urdu lay the window out right to left.",
     "toast.noResponse": "Your AirPods didn't respond. Try reconnecting.",
+    "toast.spatialModeFailed": "Couldn't switch spatial audio modes. Select the mode again to retry.",
     "toast.connectFailed": "Couldn't connect. Make sure the case is open and nearby.",
     "toast.connectDropped": "Connection dropped. If your iPhone reconnects, disconnect the AirPods there and retry on Windows.",
     "toast.bluetoothOff": "Bluetooth is off.",

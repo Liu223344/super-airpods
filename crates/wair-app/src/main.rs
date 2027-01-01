@@ -539,6 +539,7 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::BluetoothOff => t("toast.bluetoothOff"),
         Toast::DisconnectFailed => t("toast.disconnectFailed"),
         Toast::NoResponse => t("toast.noResponse"),
+        Toast::SpatialModeFailed => t("toast.spatialModeFailed"),
         Toast::LowLatencyFailed => t("toast.lowLatencyFailed"),
         Toast::MicFailed(code) => coded("toast.micFailed", code),
         Toast::MicModelFailed(code) => coded("toast.micModelFailed", code),

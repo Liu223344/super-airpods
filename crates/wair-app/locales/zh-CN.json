@@ -549,6 +549,7 @@
     "lang.noMatch": "没有与“{query}”匹配的语言。",
     "lang.foot": "阿拉伯语、希伯来语和乌尔都语的窗口布局为从右到左。",
     "toast.noResponse": "AirPods 没有响应。请尝试重新连接。",
+    "toast.spatialModeFailed": "空间音频模式切换失败，请再次选择目标模式重试。",
     "toast.connectFailed": "无法连接。请确保充电盒已打开并位于附近。",
     "toast.connectDropped": "连接随即断开。如果耳机连回了 iPhone，请先在手机上断开耳机，再在电脑上点连接。",
     "toast.bluetoothOff": "蓝牙已关闭。",

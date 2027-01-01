@@ -335,6 +335,7 @@ pub enum Toast {
     BluetoothOff,
     DisconnectFailed,
     NoResponse,
+    SpatialModeFailed,
     /// Windows refused the low-latency keep-alive's sound.
     LowLatencyFailed,
     /// The mic became a Problem while an app captures; its fault code.
@@ -1567,12 +1568,28 @@ impl Core {
 
     pub fn set_spatial_mode(&self, mode: SpatialMode) {
         let Some(session) = self.session() else { return };
-        let previous = std::mem::replace(&mut lock(&self.spatial).0, mode);
-        if let Some(media) = self.media() {
-            let tracking_changed = (previous == SpatialMode::HeadTracked) != (mode == SpatialMode::HeadTracked);
-            media.spatial_changed(session.address(), tracking_changed);
+        let address = session.address();
+        if !self.media().is_some_and(|media| media.request_spatial_mode(session, mode)) {
+            self.toast(Toast::SpatialModeFailed, address);
         }
+    }
+
+    /// Serialize requests on the audio worker without holding the snapshot lock during I/O.
+    pub(crate) fn apply_spatial_mode(&self, session: &Arc<Session>, mode: SpatialMode) -> bool {
+        let mut current = self.spatial_settings().0;
+        if !change_spatial_mode(&mut current, mode, |on| session.set_head_tracking(on)) {
+            self.toast(Toast::SpatialModeFailed, session.address());
+            return false;
+        }
+        let Some(rt) = self.runtime() else { return false };
+        let mut spatial = lock(&self.spatial);
+        if !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, session)) {
+            return false;
+        }
+        spatial.0 = current;
+        drop(spatial);
         self.mark();
+        true
     }
 
     pub(crate) fn spatial_settings(&self) -> (SpatialMode, HeadPose) {
@@ -1589,7 +1606,7 @@ impl Core {
         sp.2 = true;
         drop(sp);
         if let Some(media) = self.media() {
-            media.spatial_changed(session.address(), false);
+            media.spatial_changed(session.address());
         }
         self.mark();
     }
@@ -1618,6 +1635,15 @@ impl Core {
             m.stop();
         }
     }
+}
+
+fn change_spatial_mode(current: &mut SpatialMode, requested: SpatialMode, write: impl FnOnce(bool) -> bool) -> bool {
+    let tracking = requested == SpatialMode::HeadTracked;
+    if (*current == SpatialMode::HeadTracked) != tracking && !write(tracking) {
+        return false;
+    }
+    *current = requested;
+    true
 }
 
 fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(SpatialMode, HeadPose, bool)>, advert: Option<PodBatteries>) -> Live {
@@ -1671,6 +1697,34 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(Spatial
 mod tests {
     use super::*;
     use wair_core::device::DeviceState;
+
+    #[test]
+    fn failed_tracking_start_keeps_previous_mode_and_allows_retry() {
+        for previous in [SpatialMode::Off, SpatialMode::Fixed] {
+            let mut mode = previous;
+            assert!(!change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| {
+                assert!(on);
+                false
+            }));
+            assert_eq!(mode, previous);
+            assert!(change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| on));
+            assert_eq!(mode, SpatialMode::HeadTracked);
+        }
+    }
+
+    #[test]
+    fn failed_tracking_stop_keeps_tracking_and_allows_retry() {
+        for target in [SpatialMode::Off, SpatialMode::Fixed] {
+            let mut mode = SpatialMode::HeadTracked;
+            assert!(!change_spatial_mode(&mut mode, target, |on| {
+                assert!(!on);
+                false
+            }));
+            assert_eq!(mode, SpatialMode::HeadTracked);
+            assert!(change_spatial_mode(&mut mode, target, |on| !on));
+            assert_eq!(mode, target);
+        }
+    }
 
     #[test]
     fn live_snapshot_does_not_deadlock_with_default_spatial_state() {

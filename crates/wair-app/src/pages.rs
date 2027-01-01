@@ -415,18 +415,12 @@ pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
     group("features", Some("features.title"), rows, p)
 }
 
-fn pick_spatial_mode(s: &mut State, index: usize) {
+fn pick_spatial_mode(_: &mut State, index: usize) {
     let mode = match index {
         1 => SpatialMode::Fixed,
         2 => SpatialMode::HeadTracked,
         _ => SpatialMode::Off,
     };
-    edit(s, |l| {
-        l.spatial_mode = mode;
-        if mode != SpatialMode::HeadTracked {
-            l.head_pose = None;
-        }
-    });
     command(move |c| c.set_spatial_mode(mode));
 }
 

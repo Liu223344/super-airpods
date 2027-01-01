@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wair_audio::codec::voice_encoder::{self, OpenLoopback};
 use wair_audio::media::ducker::ConversationDucker;
@@ -28,7 +28,7 @@ use wair_audio::mixer::{MicFeed, Mixer, PairSource};
 use wair_audio::pipeline::{MicHost, MicPipeline, MicSession, MicSlot, MicStatus, StageLoad};
 use wair_audio::virtual_mic::{MicPipe, VirtualMic};
 use wair_core::device::{Change, HeadPose, SpatialMode};
-use wair_core::session::Event;
+use wair_core::session::{Event, Session};
 use wair_core::settings::{HostSettings, MicConfig};
 use wair_win::bluetooth::ContainerGuid;
 use wair_win::pipe::Pipe;
@@ -43,7 +43,7 @@ enum Feed {
     /// An event of the attached session that ear pause, ducking or the mic pipeline reads.
     Changed(u64, Change),
     /// Serialize sensor commands and posture updates on the same worker.
-    Spatial { address: u64, update_sensor: bool },
+    Spatial { address: u64, request: Option<(Arc<Session>, SpatialMode)> },
     PairsChanged,
     /// Limited mode: the pair Windows has linked, with no session.
     Linked(Option<u64>),
@@ -233,15 +233,19 @@ impl Media {
 
     pub fn changed(&self, address: u64, change: Change) {
         if change.contains(Change::HEAD_POSE) {
-            self.spatial_changed(address, false);
+            self.spatial_changed(address);
         }
         if change.0 & (WATCHED | MIC_WATCHED) != 0 {
             self.post(Feed::Changed(address, change));
         }
     }
 
-    pub fn spatial_changed(&self, address: u64, update_sensor: bool) {
-        self.post(Feed::Spatial { address, update_sensor });
+    pub fn spatial_changed(&self, address: u64) {
+        self.post(Feed::Spatial { address, request: None });
+    }
+
+    pub fn request_spatial_mode(&self, session: Arc<Session>, mode: SpatialMode) -> bool {
+        self.tx.send(Feed::Spatial { address: session.address(), request: Some((session, mode)) }).is_ok()
     }
 
     /// A mic packet, call audio, or the HD voice link's state or data of the attached session:
@@ -298,15 +302,15 @@ impl Media {
         let mut spatial = Endpoint::default();
         // How long the app waits for head motion before refreshing the effect's pose.
         const POSE_TICK: Duration = Duration::from_millis(500);
+        let mut next_tick = Instant::now() + POSE_TICK;
         loop {
-            let f = match rx.recv_timeout(POSE_TICK) {
+            if Instant::now() >= next_tick {
+                if let Some(a) = fed { self.spatial_tick(a, &mut spatial, None); }
+                next_tick = Instant::now() + POSE_TICK;
+            }
+            let f = match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
                 Ok(f) => f,
-                Err(RecvTimeoutError::Timeout) => {
-                    // Fixed mode sends no head motion: keep the effect's pose fresh and tell
-                    // it when the pair stops being the pair Windows renders to.
-                    if let Some(a) = fed { self.spatial_tick(a, &mut spatial, None); }
-                    continue;
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             match f {
@@ -331,17 +335,19 @@ impl Media {
                     self.ducker.detached(a);
                     self.keep_alive.detached(a);
                 }
-                Feed::Spatial { address, update_sensor } => {
+                Feed::Spatial { address, request } => {
                     if fed != Some(address) {
                         continue;
                     }
                     let Some(core) = backend::get() else { continue };
                     let Some(session) = core.session().filter(|s| s.address() == address) else { continue };
+                    if let Some((source, mode)) = request
+                        && (!Arc::ptr_eq(&source, &session) || !core.apply_spatial_mode(&session, mode))
+                    {
+                        continue;
+                    }
                     let (mode, zero) = core.spatial_settings();
                     let raw = session.state().head_pose;
-                    if update_sensor {
-                        session.set_head_tracking(mode == SpatialMode::HeadTracked);
-                    }
                     self.spatial_tick(address, &mut spatial, Some(listener_pose(mode, raw, zero)));
                 }
                 Feed::Changed(a, change) => {
@@ -392,8 +398,7 @@ impl Media {
     }
 
     /// Hands the listener pose to the endpoint effect on the pair, which then renders every
-    /// stereo stream Windows sends there. Only when it reports rendering does the mixer stop its
-    /// own HRTF, so a missing effect falls back to the mixer and nothing is processed twice.
+    /// stereo stream Windows sends there. A ready endpoint takes over from the mixer.
     /// `pose`: None keeps the last mode and pose (the periodic refresh).
     fn spatial_tick(&self, address: u64, spatial: &mut Endpoint, pose: Option<Option<HeadPose>>) {
         let Some(core) = backend::get() else { return };
@@ -402,15 +407,15 @@ impl Media {
             let (mode, zero) = core.spatial_settings();
             listener_pose(mode, session.state().head_pose, zero)
         });
-        if !pose.is_some_and(|p| spatial.ready(address) && spatial.publish(p)) {
-            self.apo_active.store(false, Ordering::Release);
-            // Off, not set up, or not rendering: the mixer's own HRTF takes over.
+        // Dropping the mapping writes Off. Keep the first publication alive until the
+        // next audio callback can acknowledge it, even when the frame count is zero.
+        let ready = pose.is_some() && spatial.ready(address);
+        let rendering = ready && pose.is_some_and(|p| spatial.publish(p));
+        if pose.is_none() {
             *spatial = Endpoint::default();
-            self.mixer.set_spatial_pose(pose);
-            return;
         }
-        self.apo_active.store(true, Ordering::Release);
-        self.mixer.set_spatial_pose(None);
+        self.apo_active.store(rendering, Ordering::Release);
+        self.mixer.set_spatial_pose(pose.filter(|_| !ready));
     }
 
     fn feed_attached(&self, address: u64, fed: &mut Option<u64>) {
