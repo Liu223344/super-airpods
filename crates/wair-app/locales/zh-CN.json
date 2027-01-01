@@ -36,6 +36,7 @@
     "adapter.retryFailed": "未能发送接管请求。请确认耳机已断开，后台服务正在运行。",
     "adapter.recovered": "蓝牙适配器已就绪。请取出耳机并连接。",
     "adapter.missing": "未找到 USB/IP 组件，请用完整安装包修复安装。",
+    "adapter.loopback": "无法建立本机 TCP 连接（127.0.0.1），已暂停接管蓝牙适配器。请检查防火墙、VPN 或网络过滤软件是否限制本机连接。服务每 30 秒自动重试。",
     "adapter.noChannel": "后台控制通道未连接，正在自动重试。",
     "adapter.startFailed": "未能请求启动服务，请确认管理员授权。",
     "adapter.checking": "正在重新检测后台服务…",

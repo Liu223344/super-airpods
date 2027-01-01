@@ -133,6 +133,7 @@ pub fn adapter_note(s: &State, p: &Pal) -> Option<El> {
     } else {
         ("adapter.unavailable", match service.detail.as_str() {
             "usbip-missing" => "adapter.missing",
+            "usbip-loopback" => "adapter.loopback",
             "none" => "adapter.none",
             _ if service.restart_pending => "toast.restartToFinish",
             _ => "adapter.down",

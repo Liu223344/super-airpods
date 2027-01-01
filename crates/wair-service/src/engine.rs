@@ -428,6 +428,7 @@ pub(crate) trait Supervised {
     fn clear_guard(&self);
     fn trip_guard(&self);
     fn usbip_installed(&self) -> bool;
+    fn check_loopback(&self) -> io::Result<()>;
     fn find(&self) -> Result<String, &'static str>;
     fn is_disabled(&self, id: &str) -> bool;
     fn set_state(&self, state: ServiceState, detail: &str);
@@ -477,6 +478,22 @@ pub(crate) fn supervise(s: &impl Supervised) {
             s.set_state(ServiceState::Starting, "the Bluetooth adapter is disabled in Device Manager");
             s.wait_retry(Some(Duration::from_secs(10)));
             continue;
+        }
+        // USB/IP cannot work while even a local TCP connection times out. Don't
+        // unbind a working native radio or count a network outage against the guard.
+        if let Err(e) = s.check_loopback() {
+            if s.stopping() {
+                break;
+            }
+            log::warn!(target: "engine", "USB/IP TCP loopback check failed on 127.0.0.1: {e}; retrying in 30s");
+            s.clear_running();
+            s.set_state(ServiceState::Unsupported, "usbip-loopback");
+            s.restore_native();
+            s.wait_retry(Some(Duration::from_secs(30)));
+            continue;
+        }
+        if s.stopping() {
+            break;
         }
         s.set_state(ServiceState::Starting, "");
         let started = s.now();
@@ -1374,6 +1391,8 @@ impl Supervised for Arc<Inner> {
 
     fn usbip_installed(&self) -> bool { self.platform.usbip_installed() }
 
+    fn check_loopback(&self) -> io::Result<()> { UsbIpServer::check_loopback() }
+
     fn find(&self) -> Result<String, &'static str> { self.platform.find() }
 
     fn is_disabled(&self, id: &str) -> bool { self.platform.is_disabled(id) }
@@ -1828,6 +1847,7 @@ mod tests {
         sessions: RefCell<VecDeque<Session>>,
         finds: RefCell<VecDeque<Result<String, &'static str>>>,
         usbip: RefCell<VecDeque<bool>>,
+        loopback_failures: Cell<u32>,
         guard: Cell<bool>,
         retry_answer: Cell<bool>,
         resumed: Cell<bool>,
@@ -1843,6 +1863,7 @@ mod tests {
                 sessions: RefCell::default(),
                 finds: RefCell::default(),
                 usbip: RefCell::default(),
+                loopback_failures: Cell::new(0),
                 guard: Cell::new(false),
                 retry_answer: Cell::new(false),
                 resumed: Cell::new(false),
@@ -1878,6 +1899,12 @@ mod tests {
             self.guard.set(true);
         }
         fn usbip_installed(&self) -> bool { self.usbip.borrow_mut().pop_front().unwrap_or(true) }
+        fn check_loopback(&self) -> io::Result<()> {
+            let remaining = self.loopback_failures.get();
+            if remaining == 0 { return Ok(()); }
+            self.loopback_failures.set(remaining - 1);
+            Err(io::Error::from_raw_os_error(10060))
+        }
         fn find(&self) -> Result<String, &'static str> { self.finds.borrow_mut().pop_front().unwrap_or_else(|| Ok(RADIO.into())) }
         fn is_disabled(&self, _: &str) -> bool { false }
         fn set_state(&self, state: ServiceState, detail: &str) { self.states.borrow_mut().push((state, detail.to_owned())); }
@@ -1970,6 +1997,22 @@ mod tests {
         supervise(&s);
         assert_eq!(*s.events.borrow(), ["wait None"]);
         assert_eq!(s.states(), [(ServiceState::Native, String::new())]);
+    }
+
+    #[test]
+    fn blocked_loopback_keeps_native_bluetooth_and_recovers_without_tripping_guard() {
+        let s = Script::new().sessions([Session::Ran(Duration::from_secs(90))]);
+        s.loopback_failures.set(3);
+        supervise(&s);
+        assert_eq!(s.states(), [
+            (ServiceState::Unsupported, "usbip-loopback".into()),
+            (ServiceState::Starting, String::new()),
+            (ServiceState::Running, String::new()),
+            (ServiceState::Starting, String::new()),
+        ]);
+        assert_eq!(s.events.borrow()[..6], ["restore native", "wait Some(30s)",
+            "restore native", "wait Some(30s)", "restore native", "wait Some(30s)"]);
+        assert!(!s.guard.get());
     }
 
     #[test]

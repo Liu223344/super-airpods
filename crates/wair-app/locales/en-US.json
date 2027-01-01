@@ -36,6 +36,7 @@
     "adapter.retryFailed": "Could not request takeover. Check that your AirPods are disconnected and the service is running.",
     "adapter.recovered": "Bluetooth adapter ready. Take out your AirPods and connect.",
     "adapter.missing": "USB/IP components not found. Run the full installer to repair the installation.",
+    "adapter.loopback": "Local TCP connection failed (127.0.0.1). Bluetooth takeover is paused. Check whether a firewall, VPN or network filter is blocking local connections. The service retries every 30 seconds.",
     "adapter.noChannel": "Control channel disconnected. Retrying automatically.",
     "adapter.startFailed": "Could not request service startup. Check administrator approval.",
     "adapter.checking": "Checking the service…",

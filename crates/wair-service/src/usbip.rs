@@ -245,6 +245,14 @@ pub(crate) struct UsbIpServer {
 }
 
 impl UsbIpServer {
+    /// Check the same address family as usbip-win2 before changing the radio driver.
+    /// Use a disposable listener so the probe cannot consume an armed USB/IP import.
+    pub(crate) fn check_loopback() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(2))?;
+        Ok(())
+    }
+
     /// Starts listening on 127.0.0.1 at a random port.
     pub(crate) fn new() -> io::Result<UsbIpServer> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -926,6 +934,11 @@ mod tests {
     }
 
     // Loopback only: no usbip.exe, no device.
+    #[test]
+    fn loopback_preflight_connects_without_an_import() {
+        UsbIpServer::check_loopback().unwrap();
+    }
+
     #[test]
     fn handshake_on_loopback() {
         let server = UsbIpServer::new().unwrap();
