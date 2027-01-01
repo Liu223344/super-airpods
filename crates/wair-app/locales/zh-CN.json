@@ -243,7 +243,7 @@
     "nc.title": "噪声控制",
     "nc.off": "关闭",
     "nc.noiseCancellation": "降噪",
-    "nc.transparency": "通透模式",
+    "nc.transparency": "通透",
     "nc.strength": "自适应降噪强度",
     "nc.moreSound": "更多环境声",
     "nc.lessSound": "更强降噪",
