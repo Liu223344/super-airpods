@@ -446,6 +446,15 @@ pub fn toggle() {
     h.update(move |s, tx| tray_click(s, tx, click));
 }
 
+/// The first click of a double-click may already have closed a card or the panel.
+pub fn close_panel() {
+    if let Some(h) = HANDLE.get() {
+        h.update(|s, tx| {
+            if s.quick { dismiss(s, tx); }
+        });
+    }
+}
+
 /// A live card is on screen or still arriving. One that is leaving has already given up
 /// what it showed, so it does not count.
 fn live_card_up(s: &PopupState) -> bool { s.live && !s.shown.is_empty() && s.motion.opening }
