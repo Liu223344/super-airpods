@@ -1264,30 +1264,30 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
         let mode = if s.adaptive_drag.is_some() { crate::ListeningMode::Adaptive } else { crate::ListeningMode::Transparency };
         (crate::MODES.to_vec(), Some(mode))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
-        (crate::available_modes(live.caps), live.listening_mode.or(live.mode_hint))
+        (crate::available_modes(live), live.listening_mode.or(live.mode_hint))
     } else {
-        (Vec::new(), None)
+        return c;
     };
     let preview = s.adaptive_drag.filter(|g| g.address == address && !locked).and_then(|g| g.preview);
     let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
     let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
         && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
-    let buttons = crate::MODES.into_iter().map(|(mode, key)| {
+    let count = enabled.len();
+    let buttons = enabled.into_iter().map(|(mode, key)| {
         let width = if track {
             match mode {
                 crate::ListeningMode::Off => 48.0,
                 crate::ListeningMode::Adaptive => 148.0,
+                _ if count == 3 => (ART_W - 148.0) / 2.0,
                 _ => 52.0,
             }
-        } else { ART_W / crate::MODES.len() as f32 };
-        let supported = enabled.iter().any(|&(m, _)| m == mode);
-        let allowed = supported && !locked;
+        } else { ART_W / count as f32 };
         let on = selected == Some(mode);
         let title = t(key);
-        let tint = if !supported && !locked { p.ink.alpha(0.3) } else if on { ui::blue() } else { p.ink.alpha(0.75) };
+        let tint = if on { ui::blue() } else { p.ink.alpha(0.75) };
         let button = col().key(key).w(width).items_center().gap(5.0)
-            .role("radio").checked(on).disabled(!allowed).label(title.clone());
-        let button = if !allowed { button } else {
+            .role("radio").checked(on).disabled(locked).label(title.clone());
+        let button = if locked { button } else {
             button.on_press(move |s: &mut PopupState| {
                 if simulated || !s.live || s.attached.as_ref().map(|d| d.address) != Some(address) { return; }
                 let Some(device) = s.devices.get(s.active) else { return };
@@ -1464,11 +1464,17 @@ mod tests {
 
     #[test]
     fn tray_adaptive_button_click_drag_and_cancel() {
+        check_adaptive_controls(true, 132.0, 187.5);
+        check_adaptive_controls(false, 50.0, 150.0);
+    }
+
+    fn check_adaptive_controls(allow_off: bool, transparency_x: f32, x: f32) {
         fn view(s: &PopupState, _: &mut Cx<PopupState>) -> El {
             controls(s, &s.devices[0], &ui::pal(true))
         }
         let mut live = crate::demo_state().snap.live.unwrap();
         live.listening_mode = Some(crate::ListeningMode::Transparency);
+        live.allow_off = Some(allow_off);
         live.buds_in_case = false;
         live.left_in_ear = Some(true);
         live.adaptive_strength = Some(50);
@@ -1478,11 +1484,11 @@ mod tests {
         };
         let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
-        let (x, y) = (187.5, 63.0);
-        // The right side of Transparency belongs to the slider only while expanded.
-        rt.pointer_down(132.0, y);
+        let y = 63.0;
+        // Transparency must remain clickable before the slider expands.
+        rt.pointer_down(transparency_x, y);
         assert!(!rt.state.dragging);
-        rt.pointer_up(132.0, y);
+        rt.pointer_up(transparency_x, y);
         rt.frame(0.01);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
         rt.pointer_down(x, y);
@@ -1512,8 +1518,8 @@ mod tests {
         rt.pointer_up(274.0, y);
         rt.frame(0.14);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
-        rt.pointer_down(132.0, y);
-        rt.pointer_up(132.0, y);
+        rt.pointer_down(transparency_x, y);
+        rt.pointer_up(transparency_x, y);
         rt.frame(0.16);
         assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
         assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
