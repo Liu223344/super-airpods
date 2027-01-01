@@ -7,7 +7,7 @@
 use rune::tok::motion;
 use rune::{Align, Color, Drag, El, Phase, Shadow, TextStyle, Tx, col, el, icon, row, text};
 
-use crate::backend::{self, Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs};
+use crate::backend::{Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs};
 use crate::i18n::{self, t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
@@ -460,19 +460,6 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
             SpatialStatus::Failed => "spatial.failed",
         };
         block = block.child(text(t(status)).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
-        // Equalizer APO must be installed by the user; the app only hands over the config.
-        let copy = ui::subtle("spatial-copy-config", &t("spatial.copyConfig"), p)
-            .on_press(|_: &mut State, tx: &mut Tx| {
-                let config = backend::get().and_then(|c| c.session()).and_then(|s| {
-                    wair_win::spatial_pose::configuration(s.address(), &wair_win::spatial_pose::plugin_path())
-                });
-                match config {
-                    Some(config) => tx.copy(config),
-                    None => tx.copy(t("spatial.noEndpoint")),
-                }
-                tx.instant();
-            });
-        block = block.child(row().w_full().center_y().gap(10.0).child(copy.flex_basis(0.0).grow(1.0)));
     }
     match live.spatial_mode {
         SpatialMode::Off | SpatialMode::Fixed => {}

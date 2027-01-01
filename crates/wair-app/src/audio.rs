@@ -174,7 +174,7 @@ pub struct Media {
     pub keep_alive_failures: Arc<AtomicU32>,
     /// The mic stages loading, for the mic pages' spinners.
     mic_loading: Arc<Mutex<MicLoading>>,
-    /// The Equalizer APO effect reported rendering since the last pose refresh.
+    /// The endpoint effect reported rendering since the last pose refresh.
     apo_active: AtomicBool,
     tx: Sender<Feed>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -269,7 +269,7 @@ impl Media {
 
     pub fn mic_loading(&self) -> MicLoading { lock(&self.mic_loading).clone() }
 
-    /// Whether the Equalizer APO effect on the pair is rendering (updated by the feeding thread).
+    /// Whether the endpoint effect on the pair is rendering (updated by the feeding thread).
     pub fn apo_active(&self) -> bool { self.apo_active.load(Ordering::Acquire) }
 
     /// Sends the mic's STOP before an intentional detach and waits for it: AirPods cut off
@@ -293,8 +293,8 @@ impl Media {
         let mut fed: Option<u64> = None;
         // Limited mode's pair, fed to the mixer and the keep-alive only.
         let mut linked: Option<u64> = None;
-        // The Equalizer APO effect on the attached pair, if the user set it up. Owned here so
-        // the mapping drops (and the effect lets audio pass) on this thread.
+        // The endpoint effect on the attached pair, once enabled. Owned here so the mapping
+        // drops (and the effect lets audio pass) on this thread.
         let mut spatial = Endpoint::default();
         // How long the app waits for head motion before refreshing the effect's pose.
         const POSE_TICK: Duration = Duration::from_millis(500);
@@ -391,7 +391,7 @@ impl Media {
         }
     }
 
-    /// Hands the listener pose to the Equalizer APO effect on the pair, which then renders every
+    /// Hands the listener pose to the endpoint effect on the pair, which then renders every
     /// stereo stream Windows sends there. Only when it reports rendering does the mixer stop its
     /// own HRTF, so a missing effect falls back to the mixer and nothing is processed twice.
     /// `pose`: None keeps the last mode and pose (the periodic refresh).

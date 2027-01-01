@@ -1,4 +1,4 @@
-//! The desktop sends a calibrated listener pose to the Equalizer APO effect on
+//! The desktop sends a calibrated listener pose to the endpoint effect on
 //! the attached pair. No audio samples cross the process boundary.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,9 +7,6 @@ use std::time::{Duration, Instant};
 use wair_core::device::HeadPose;
 use windows::core::GUID;
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::Security::Cryptography::{
-    CRYPT_STRING_BASE64, CRYPT_STRING_NOCRLF, CryptBinaryToStringA,
-};
 use windows_sys::Win32::System::Memory::{
     FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
     UnmapViewOfFile,
@@ -18,53 +15,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::{audio, wide};
 
-/// Equalizer APO passes ChunkData to effSetChunk before starting the effect.
-/// Use the same GUID in the Device selector and the plugin's mapping name.
-/// `library`: the absolute path of wair_spatial_vst.dll as Equalizer APO will load it;
-/// wair_openal.dll and soft_oal.dll must sit beside it.
-pub fn configuration(address: u64, library: &str) -> Option<String> {
-    config_for(audio::stereo_render_guid(address)?, library)
-}
-
-/// Where the shipped plugin sits: beside the executable, or the native build output in development.
-pub fn plugin_path() -> String {
-    let name = "wair_spatial_vst.dll";
-    let candidates = [
-        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))),
-        Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.build/native/bin").join(name)),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string())
-}
-
-fn config_for(id: GUID, library: &str) -> Option<String> {
-    let mut encoded = [0u8; 25]; // 16 bytes as base64 plus the NUL
-    let mut len = encoded.len() as u32;
-    // SAFETY: GUID is the 16-byte Windows layout. Both buffers outlive the call.
-    let ok = unsafe {
-        CryptBinaryToStringA(
-            (&raw const id).cast(),
-            size_of::<GUID>() as u32,
-            CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
-            encoded.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    if ok == 0 || len != 24 {
-        return None;
-    }
-    let chunk = std::str::from_utf8(&encoded[..24]).ok()?;
-    Some(format!(
-        "Device: {{{id:?}}}\r\nStage: post-mix\r\nIf: outputChannelCount == 2\r\nChannel: L R\r\n\
-         VSTPlugin: Library \"{library}\" ChunkData \"{chunk}\"\r\nEndIf:\r\nDevice: all\r\n"
-    ))
-}
-
-// C++ counterpart in native/spatial_vst.cc. The app owns angles and published_ms.
+// C++ counterpart in native/spatial_apo.cpp. The app owns angles and published_ms.
 // Both angles fit in one atomic store. Zero timestamp disables the effect.
 #[repr(C)]
 struct Page {
@@ -194,34 +145,3 @@ impl Endpoint {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_STRING_BASE64, CryptStringToBinaryA};
-
-    #[test]
-    fn config_targets_the_endpoint_and_names_the_plugin_once() {
-        let id = GUID::from_u128(0x7856_3412_3412_7856_1234_5678_9abc_def0);
-        let text = config_for(id, r"C:\Program Files\super-airpods\wair_spatial_vst.dll").unwrap();
-        assert!(text.contains(&format!("Device: {{{id:?}}}")));
-        assert!(text.contains("Stage: post-mix"));
-        assert!(text.contains("If: outputChannelCount == 2"));
-        assert!(text.contains(r#"VSTPlugin: Library "C:\Program Files\super-airpods\wair_spatial_vst.dll" ChunkData ""#));
-        // The chunk is the base64 of the same GUID the Device line names.
-        let chunk = text.split("ChunkData \"").nth(1).unwrap().split('"').next().unwrap();
-        let mut decoded = [0u8; 16];
-        let mut len = 16u32;
-        unsafe {
-            CryptStringToBinaryA(
-                chunk.as_ptr(),
-                chunk.len() as u32,
-                CRYPT_STRING_BASE64,
-                decoded.as_mut_ptr(),
-                &mut len,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(decoded, unsafe { std::mem::transmute::<GUID, [u8; 16]>(id) });
-    }
-}

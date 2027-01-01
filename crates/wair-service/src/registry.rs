@@ -13,7 +13,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
     REG_MULTI_SZ, REG_NONE, REG_OPTION_NON_VOLATILE, REG_OPTION_VOLATILE, REG_QWORD, REG_SAM_FLAGS, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
 
@@ -89,6 +89,13 @@ impl Key {
         open_in(HKEY_LOCAL_MACHINE, path, KEY_READ | KEY_WRITE)
     }
 
+    /// Opens `HKLM\path` with exactly `access`; `None` when it does not exist.
+    /// FxProperties denies administrators KEY_WRITE (CreateSubKey), so value-only
+    /// edits must request KEY_QUERY_VALUE | KEY_SET_VALUE instead.
+    pub(crate) fn open_with(path: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> {
+        open_in(HKEY_LOCAL_MACHINE, path, access)
+    }
+
     /// Opens `HKLM\path` for reading and writing, creating it (and its parents) when missing.
     pub(crate) fn create(path: &str) -> io::Result<Key> {
         Self::create_with_options(path, REG_OPTION_NON_VOLATILE)
@@ -127,6 +134,44 @@ impl Key {
     /// Opens a subkey for reading and writing; `None` when it does not exist.
     pub(crate) fn open_sub_writable(&self, name: &str) -> io::Result<Option<Key>> {
         open_in(self.0, name, KEY_READ | KEY_WRITE)
+    }
+
+    /// Opens a subkey with exactly `access`; `None` when it does not exist.
+    pub(crate) fn open_sub_with(&self, name: &str, access: REG_SAM_FLAGS) -> io::Result<Option<Key>> {
+        open_in(self.0, name, access)
+    }
+
+    /// Creates a subkey (and its parents under this key), read/write.
+    pub(crate) fn create_sub(&self, name: &str) -> io::Result<Key> {
+        let name = wide(name);
+        let mut key: HKEY = ptr::null_mut();
+        // SAFETY: `name` is NUL-terminated; optional class, security and disposition are null.
+        let code = unsafe {
+            RegCreateKeyExW(
+                self.0,
+                name.as_ptr(),
+                0,
+                ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_READ | KEY_WRITE,
+                ptr::null(),
+                &mut key,
+                ptr::null_mut(),
+            )
+        };
+        status(code)?;
+        Ok(Key(key))
+    }
+
+    /// Deletes a subkey and its whole tree; a missing one is not an error.
+    pub(crate) fn delete_subtree(&self, name: &str) -> io::Result<()> {
+        let name = wide(name);
+        // SAFETY: `name` is NUL-terminated; the handle stays open until drop.
+        let code = unsafe { RegDeleteTreeW(self.0, name.as_ptr()) };
+        if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        status(code)
     }
 
     /// The names of the key's subkeys.
@@ -276,6 +321,11 @@ impl Key {
     /// Writes a `REG_DWORD` value.
     pub(crate) fn set_dword(&self, name: &str, value: u32) -> io::Result<()> {
         self.set_raw(name, REG_DWORD, &value.to_le_bytes())
+    }
+
+    /// Writes a `REG_BINARY` value.
+    pub(crate) fn set_binary(&self, name: &str, value: &[u8]) -> io::Result<()> {
+        self.set_raw(name, REG_BINARY, value)
     }
 
     /// Writes a `REG_QWORD` value.

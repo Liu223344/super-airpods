@@ -477,7 +477,7 @@ fn filter_of(endpoint: &IMMDevice) -> Option<String> {
     }
 }
 
-/// The exact endpoint identifier Equalizer APO reads. A browser can explicitly
+/// The exact endpoint identifier the system effect reads. A browser can explicitly
 /// target the pair even when another device is the Windows default.
 pub(crate) fn stereo_render_guid(address: u64) -> Option<GUID> {
     let target = bluetooth::container_guid(address).filter(|id| *id != GUID::zeroed())?;
