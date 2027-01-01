@@ -308,15 +308,18 @@ pub fn install_date(address: u64) -> Option<u64> {
 /// The container ID of the pair's present `BTHENUM\DEV_<address>` devnode, shared by its audio
 /// endpoints. Non-present entries from earlier pairings carry the same address and are skipped.
 pub fn container_id(address: u64) -> Option<GUID> {
-    device_ids(&entry_prefix(address), true).iter().find_map(|id| {
-        let node = locate(id, false)?;
-        let mut value = GUID::from_u128(0);
-        let mut kind = 0u32;
-        let mut size = size_of::<GUID>() as u32;
-        // SAFETY: the buffer is one GUID and `size` says so.
-        let r = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &mut kind, (&raw mut value).cast(), &mut size, 0) };
-        (r == CR_SUCCESS && kind == DEVPROP_TYPE_GUID).then_some(value)
-    })
+    device_ids(&entry_prefix(address), true).iter().find_map(|id| device_container_id(id))
+}
+
+/// A present device's container, shared by its interfaces and audio endpoints.
+pub(crate) fn device_container_id(instance: &str) -> Option<GUID> {
+    let node = locate(instance, false)?;
+    let mut value = GUID::from_u128(0);
+    let mut kind = 0u32;
+    let mut size = size_of::<GUID>() as u32;
+    // SAFETY: the buffer is one GUID and `size` says so.
+    let r = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &mut kind, (&raw mut value).cast(), &mut size, 0) };
+    (r == CR_SUCCESS && kind == DEVPROP_TYPE_GUID).then_some(value)
 }
 
 /// A container ID as the `windows` crate types it (`wair_audio::mixer::PairSource` takes this one).

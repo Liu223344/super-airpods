@@ -135,6 +135,8 @@ pub struct UiPrefs {
     /// Connect a pair whose case opens nearby while it is connected elsewhere (issue #55); ours
     /// only, `None` means off.
     pub connect_on_case_open: Option<bool>,
+    /// Use the attached pair's virtual microphone as the Windows input. Opt-in.
+    pub auto_switch_input: Option<bool>,
 }
 
 impl Default for UiPrefs {
@@ -151,6 +153,7 @@ impl Default for UiPrefs {
             mixer_hide_disconnected: false,
             mixer_hide_disabled: false,
             connect_on_case_open: None,
+            auto_switch_input: None,
         }
     }
 }
@@ -622,6 +625,7 @@ impl Reader {
             mixer_hide_disconnected: self.bool(o, "mixerHideDisconnected", false, "ui"),
             mixer_hide_disabled: self.bool(o, "mixerHideDisabled", false, "ui"),
             connect_on_case_open: self.opt_bool(o, "connectOnCaseOpen", "ui"),
+            auto_switch_input: self.opt_bool(o, "autoSwitchInput", "ui"),
         }
     }
 
@@ -931,6 +935,9 @@ fn ui_json(u: &UiPrefs) -> Value {
     }
     if let Some(on) = u.connect_on_case_open {
         map.insert("connectOnCaseOpen".into(), on.into());
+    }
+    if let Some(on) = u.auto_switch_input {
+        map.insert("autoSwitchInput".into(), on.into());
     }
     Value::Object(map)
 }
