@@ -245,6 +245,13 @@ fn update_description(service: &ServiceView) -> String {
     }
 }
 
+fn repository_link() -> El {
+    const REPO: &str = "https://github.com/Liu223344/super-airpods";
+    row().key("update-repository").w_full().py(3.).role("link").label(REPO)
+        .on_press(|_: &mut State| super::launch(REPO))
+        .child(text(REPO).font(TextStyle::new(12., 550.)).color(blue()).wrap())
+}
+
 fn manual_download() -> El {
     let title = t("update.manual");
     row().key("manual-download").py(4.).role("link").label(title.clone())
@@ -270,12 +277,15 @@ pub fn update_note(service: &ServiceView, p: &Pal, seconds: f64) -> Option<El> {
     if service.update_request_failed() {
         links = col().child(manual_download()).child(links);
     }
-    Some(surface(row().key("update-note").w_full().padding(14.).gap(10.).center_y(), 16., p)
-        .role("group").label(t("update.title"))
+    let actions = row().w_full().gap(10.).center_y()
         .child(col().grow(1.).min_w(0.).gap(4.)
             .child(text(update_description(service)).role("status").font(TextStyle::new(14., 560.)).color(p.ink).wrap())
             .child(links))
-        .child(update_action(service, seconds)))
+        .child(update_action(service, seconds));
+    Some(surface(col().key("update-note").w_full().padding(14.).gap(4.), 16., p)
+        .role("group").label(t("update.title"))
+        .child(actions)
+        .child(repository_link()))
 }
 
 pub fn update_rows(service: &ServiceView, seconds: f64) -> Vec<El> {
@@ -284,8 +294,9 @@ pub fn update_rows(service: &ServiceView, seconds: f64) -> Vec<El> {
     let version = row().key("update-version").w_full().min_h(48.).px(16.).py(11.).gap(10.).center_y()
         .child(texts(&title, (!desc.is_empty()).then_some(desc.as_str())))
         .child(update_action(service, seconds));
-    let policy = row().key("update-policy").w_full().px(16.).py(11.)
-        .child(texts("Liu223344/super-airpods", Some(&t("update.splitPolicy"))));
+    let policy = col().key("update-policy").w_full().px(16.).py(11.).gap(2.)
+        .child(repository_link())
+        .child(text(t("update.splitPolicy")).font(TextStyle::new(13., 450.)).color(ui::ink().alpha(0.56)).wrap());
     if service.update_request_failed() {
         return vec![version, row().px(16.).py(6.).child(manual_download()), policy];
     }
