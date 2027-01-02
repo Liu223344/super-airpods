@@ -20,6 +20,8 @@ use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK
 
 mod audio_sources_page;
 pub use audio_sources_page::audio_sources;
+mod spatial_diag_page;
+pub use spatial_diag_page::spatial_diag;
 mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
@@ -516,7 +518,24 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
                 .gap(6.0)
                 .child(text(status_line).font(TextStyle::new(12.5, 560.0)).color(ui::ink().alpha(0.86)).wrap())
                 .child(text(t("spatial.followNote")).font(TextStyle::new(11.5, 500.0)).color(p.label2).wrap())
-                .child(row().gap(8.0).center_y().child(cal_btn));
+                .child(
+                    row().gap(8.0).center_y()
+                        .child(cal_btn)
+                        .child(
+                            row()
+                                .key("spatial-open-diag")
+                                .h(30.0)
+                                .px(10.0)
+                                .center()
+                                .radius(15.0)
+                                .continuous_corners()
+                                .fill(ui::ink().alpha(0.08))
+                                .role("button")
+                                .label(t("spatial.diag.open"))
+                                .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::SpatialDiag, tx))
+                                .child(label(&t("spatial.diag.open"), 12.5, 600.0, p.label2).max_lines(1)),
+                        ),
+                );
 
             block = block.child(row().w_full().gap(12.0).center_y().child(pad).child(info));
         }
