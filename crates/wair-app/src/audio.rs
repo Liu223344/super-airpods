@@ -27,7 +27,7 @@ use wair_audio::mixer::{MicFeed, Mixer, PairSource};
 use wair_audio::pipeline::{MicHost, MicPipeline, MicSession, MicSlot, MicStatus, StageLoad};
 use wair_audio::virtual_mic::{MicPipe, VirtualMic};
 use wair_core::device::{Change, HeadPose, SpatialMode};
-use wair_core::session::Event;
+use wair_core::session::{Event, Session};
 use wair_core::settings::{HostSettings, MicConfig};
 use wair_win::bluetooth::ContainerGuid;
 use wair_win::pipe::Pipe;
@@ -40,8 +40,8 @@ enum Feed {
     Detached(u64),
     /// An event of the attached session that ear pause, ducking or the mic pipeline reads.
     Changed(u64, Change),
-    /// Serialize sensor commands and posture updates on the same worker.
-    Spatial { address: u64, update_sensor: bool },
+    SpatialPose(u64),
+    SpatialMode(Arc<Session>, SpatialMode),
     PairsChanged,
     /// Limited mode: the pair Windows has linked, with no session.
     Linked(Option<u64>),
@@ -228,15 +228,17 @@ impl Media {
 
     pub fn changed(&self, address: u64, change: Change) {
         if change.contains(Change::HEAD_POSE) {
-            self.spatial_changed(address, false);
+            self.spatial_changed(address);
         }
         if change.0 & (WATCHED | MIC_WATCHED) != 0 {
             self.post(Feed::Changed(address, change));
         }
     }
 
-    pub fn spatial_changed(&self, address: u64, update_sensor: bool) {
-        self.post(Feed::Spatial { address, update_sensor });
+    pub fn spatial_changed(&self, address: u64) { self.post(Feed::SpatialPose(address)); }
+
+    pub fn request_spatial_mode(&self, session: Arc<Session>, mode: SpatialMode) -> bool {
+        self.tx.send(Feed::SpatialMode(session, mode)).is_ok()
     }
 
     /// A mic packet, call audio, or the HD voice link's state or data of the attached session:
@@ -306,7 +308,7 @@ impl Media {
                     self.ducker.detached(a);
                     self.keep_alive.detached(a);
                 }
-                Feed::Spatial { address, update_sensor } => {
+                Feed::SpatialPose(address) => {
                     if fed != Some(address) {
                         continue;
                     }
@@ -315,8 +317,13 @@ impl Media {
                     let (mode, zero) = core.spatial_settings();
                     let raw = session.state().head_pose;
                     self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
-                    if update_sensor {
-                        session.set_head_tracking(mode == SpatialMode::HeadTracked);
+                }
+                Feed::SpatialMode(session, mode) => {
+                    let Some(core) = backend::get() else { continue };
+                    if let Some(zero) = core.apply_spatial_mode(&session, mode) {
+                        let raw = session.state().head_pose;
+                        self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
+                        core.mark();
                     }
                 }
                 Feed::Changed(a, change) => {

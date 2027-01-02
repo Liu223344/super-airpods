@@ -253,6 +253,19 @@ pub(super) fn panel(s: &State, live: &Live, single: bool, p: &ui::Pal) -> El {
     body = body.child(chart(&s.battery_stats, single, p));
     for (i, b) in readings(live).into_iter().enumerate() {
         if single != (i == 3) { continue; }
+        if i == 2 && b.percent.is_none() {
+            let cached = s.snap.attached.and_then(crate::battery_log::previous_case);
+            let message = match cached {
+                Some((pct, age)) => tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]),
+                None => t("battery.noReading"),
+            };
+            body = body.child(el().w_full().h(1.).fill(p.sep))
+                .child(row().w_full().center_y().gap(8.)
+                    .child(label(&t(names[i]), 14., 600., p.ink))
+                    .child(label(&message, 12., 500., p.label2).wrap().min_w(0.).grow(1.)))
+                .child(note(t("battery.caseHint"), p));
+            continue;
+        }
         let color = b.percent.map_or(p.label2, |n| ui::level_color(n, b.status == BatteryStatus::Charging));
         let value = b.percent.map_or_else(|| "—".into(), |n| format!("{n}%"));
         let mut part = col().w_full().gap(4.)
