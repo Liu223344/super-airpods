@@ -249,7 +249,14 @@ impl IMMNotificationClient_Impl for Client_Impl {
         Ok(())
     }
 
-    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+        // Input ownership is observed while the virtual endpoint is still active. Output
+        // changes do not affect the mixer's sources.
+        if flow == eCapture {
+            self.changed();
+        }
+        Ok(())
+    }
 
     fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
         if key.fmtid == PKEY_Device_FriendlyName.fmtid
