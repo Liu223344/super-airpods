@@ -54,7 +54,7 @@ pub enum MixerEvent {
     DevicesChanged,
     SpatialChanged,
     DefaultInputChanged { role: ERole, endpoint: Option<String> },
-    EndpointUnavailable(String),
+    EndpointState { endpoint: String, active: bool },
 }
 
 /// An endpoint's direction.
@@ -221,35 +221,19 @@ impl Mixer {
             // Endpoint notification thread or engine thread: never block it. List changes refresh
             // on a worker; input notifications keep their Windows order for the audio feed.
             let callback = Box::new(move |event: EngineEvent| {
+                let Some(s) = w.upgrade() else { return };
                 match event {
-                    EngineEvent::DevicesChanged => {
-                        if let Some(s) = w.upgrade() {
-                            s.refresh();
-                        }
-                    }
-                    EngineEvent::SpatialChanged => {
-                        if let Some(shared) = w.upgrade() {
-                            (shared.changed)(MixerEvent::SpatialChanged);
-                        }
-                    }
+                    EngineEvent::DevicesChanged => s.refresh(),
+                    EngineEvent::SpatialChanged => (s.changed)(MixerEvent::SpatialChanged),
                     EngineEvent::SourceGone(id) => {
                         log::info!("mixer: source gone: {id}");
-                        if let Some(s) = w.upgrade() {
-                            s.refresh();
-                        }
+                        s.refresh();
                     }
                     EngineEvent::DefaultInputChanged { role, endpoint } => {
-                        if let Some(s) = w.upgrade() {
-                            (s.changed)(MixerEvent::DefaultInputChanged {
-                                role,
-                                endpoint: endpoint.map(str::to_owned),
-                            });
-                        }
+                        (s.changed)(MixerEvent::DefaultInputChanged { role, endpoint: endpoint.map(str::to_owned) });
                     }
-                    EngineEvent::EndpointUnavailable(id) => {
-                        if let Some(s) = w.upgrade() {
-                            (s.changed)(MixerEvent::EndpointUnavailable(id.to_owned()));
-                        }
+                    EngineEvent::EndpointState { endpoint, active } => {
+                        (s.changed)(MixerEvent::EndpointState { endpoint: endpoint.to_owned(), active });
                     }
                 }
             });
