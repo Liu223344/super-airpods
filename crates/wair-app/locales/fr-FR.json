@@ -227,6 +227,7 @@
     "battery.left": "Gauche",
     "battery.right": "Droite",
     "battery.caseAge": "{pct} % · il y a {age} min",
+    "battery.caseAgeHours": "{pct} % · il y a {age} h",
     "battery.caseHint": "Placez un AirPod dans le boîtier et laissez le couvercle ouvert jusqu’à l’affichage du niveau de charge.",
     "battery.case": "Boîtier",
     "battery.max": "Batterie",

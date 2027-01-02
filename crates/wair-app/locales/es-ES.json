@@ -227,6 +227,7 @@
     "battery.left": "Izquierdo",
     "battery.right": "Derecho",
     "battery.caseAge": "{pct} % · hace {age} min",
+    "battery.caseAgeHours": "{pct} % · hace {age} h",
     "battery.caseHint": "Coloca un AirPod en el estuche y deja la tapa abierta hasta que aparezca el nivel de carga.",
     "battery.case": "Estuche",
     "battery.max": "Batería",

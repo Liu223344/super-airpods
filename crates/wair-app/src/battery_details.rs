@@ -59,6 +59,15 @@ pub(super) struct Stats {
 
 fn readings(live: &Live) -> [Battery; 4] { [live.left, live.right, live.case, live.headphone] }
 
+pub(super) fn case_age_label(pct: u8, minutes: u64) -> String {
+    let (key, age) = if minutes < 60 {
+        ("battery.caseAge", minutes)
+    } else {
+        ("battery.caseAgeHours", minutes / 60)
+    };
+    tf(key, &[("pct", &pct.to_string()), ("age", &age.to_string())])
+}
+
 impl Stats {
     pub(super) fn observe(&mut self, snap: &Snapshot) {
         let pair = snap.attached.map(|a| (a, snap.limited()));
@@ -266,7 +275,7 @@ pub(super) fn panel(s: &State, live: &Live, single: bool, p: &ui::Pal) -> El {
         if i == 2 && b.percent.is_none() {
             let cached = s.snap.attached.and_then(crate::battery_log::previous_case);
             let message = match cached {
-                Some((pct, age)) => tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]),
+                Some((pct, age)) => case_age_label(pct, age),
                 None => t("battery.noReading"),
             };
             body = body.child(el().w_full().h(1.).fill(p.sep))
