@@ -1082,6 +1082,26 @@ impl SettingsStore {
     /// `%LOCALAPPDATA%\WPods`.
     pub fn default_dir() -> Option<PathBuf> { std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("WPods")) }
 
+    fn language_path() -> Option<PathBuf> { Some(Self::default_dir()?.join("Super-AirPods").join("language.txt")) }
+
+    pub fn preferred_language() -> Option<String> {
+        if let Ok(language) = fs::read_to_string(Self::language_path()?) {
+            let language = language.trim_start_matches('\u{FEFF}').trim();
+            if !language.is_empty() {
+                return Some(language.to_owned());
+            }
+        }
+        let text = fs::read_to_string(Self::default_dir()?.join("settings.json")).ok()?;
+        let settings: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}')).ok()?;
+        let language = settings.get("ui")?.get("language")?.as_str()?.trim();
+        (!language.is_empty()).then(|| language.to_owned())
+    }
+
+    pub fn save_language(language: &str) -> io::Result<()> {
+        let path = Self::language_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
+        write_atomic(&path, language.as_bytes())
+    }
+
     /// `%USERPROFILE%\.wpods\device_settings.jsonl`, the first versions' settings.
     pub fn legacy_file() -> Option<PathBuf> {
         std::env::var_os("USERPROFILE").map(|d| Path::new(&d).join(".wpods").join("device_settings.jsonl"))

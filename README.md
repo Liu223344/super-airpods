@@ -170,6 +170,10 @@ Windows 的音频连接和耳机控制通道可以处于不同状态。请按首
 
 设备命令向标准输出写入 JSON。退出码 0 表示查询成功或请求已提交，1 表示操作失败，2 表示参数有误。连接和断开异步执行，可用 `status` 确认结果。未连接时返回 `connected: false`，电量未知时为 `null`，`batteryCached` 表示沿用上次读数。
 
+安装向导、应用、CLI 和 MCP 均支持英语（`en`）、简体中文（`zh-CN`）、繁体中文（`zh-TW`）、日语（`ja`）、韩语（`ko`）、德语（`de`）、法语（`fr`）、西班牙语（`es`）和意大利语（`it`）。首次交互式安装时，在许可协议前选择语言。已有的语言设置不会被覆盖，之后可在「Windows 设置 → 外观与快捷键 → 语言」中更改。
+
+CLI 和 MCP 的帮助、错误及工具说明按以下优先级选择语言：`--lang`、环境变量 `WAIR_LANG`、托盘语言设置、Windows 显示语言。例如，运行 `wair-cli --lang ja --help`，或将 MCP 客户端的 `args` 设为 `["mcp", "--lang", "ja"]`。工具名、JSON 字段和参数枚举值不随语言变化。
+
 在支持 stdio 的 MCP 客户端配置中填写可执行文件的绝对路径。下面使用默认安装路径。
 
 ```json
@@ -187,7 +191,9 @@ Windows 的音频连接和耳机控制通道可以处于不同状态。请按首
 
 ## 从源码构建
 
-使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。打包安装程序还需要 Inno Setup 6。详细依赖见[构建说明](README.en.md#building-from-source)。
+使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。详细依赖见[构建说明](README.en.md#building-from-source)。
+
+打包需要 Inno Setup 6（如 6.7.3）或 7。仓库[自带简繁中文语言文件](installer/Languages/README.md)，无需手动安装。请保留编译器自带的英文、日文、韩文、德文、法文、西班牙文和意大利文语言文件。`build.ps1` 会在构建前优先查找文件齐全的 7，再查找 6；如果都不可用，会列出缺失文件。
 
 ```powershell
 git clone https://github.com/Liu223344/super-airpods.git

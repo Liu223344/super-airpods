@@ -1,37 +1,46 @@
 #![forbid(unsafe_code)]
 
+mod i18n;
 mod mcp;
 
 use std::process::ExitCode;
 use wair_core::control::{Reply, Request};
 use wair_core::mac;
 
-const HELP: &str = "wair-cli — control the running super-airpods tray app
+use i18n::{t, tf};
 
-Usage: wair-cli <command> [argument]
-  status              Connected AirPods, listening mode, battery, in-ear and heart rate
-  devices             List paired devices and their Bluetooth addresses
-  battery             Charge levels and charging state of the active pair
-  connect <address>   Request connection to a paired device (12 hex digits)
-  disconnect          Request disconnection of the active pair
-  mode <mode>         Set off, transparency, adaptive or anc
-  mcp                 Serve MCP tools over stdin/stdout
-  --version           Show version
-  --help              Show this help
+fn help() -> String {
+    [
+        t("cli.help.title"),
+        String::new(),
+        t("cli.help.usage"),
+        t("cli.help.status"),
+        t("cli.help.devices"),
+        t("cli.help.battery"),
+        t("cli.help.connect"),
+        t("cli.help.disconnect"),
+        t("cli.help.mode"),
+        t("cli.help.mcp"),
+        t("cli.help.lang"),
+        t("cli.help.version"),
+        t("cli.help.help"),
+        String::new(),
+        t("cli.help.json"),
+    ]
+    .join("\n")
+}
 
-Device commands print JSON. Use status to check asynchronous changes.";
-
-fn connect(address: &str) -> Result<Request, &'static str> {
-    let address = mac::parse(address).ok_or("Expected a Bluetooth address from 'wair-cli devices'.")?;
+fn connect(address: &str) -> Result<Request, String> {
+    let address = mac::parse(address).ok_or_else(|| t("cli.err.address"))?;
     Ok(Request::Connect { address })
 }
 
-fn mode(value: &str) -> Result<Request, &'static str> {
-    let mode = value.parse().map_err(|_| "Expected off, transparency, adaptive or anc.")?;
+fn mode(value: &str) -> Result<Request, String> {
+    let mode = value.parse().map_err(|_| t("cli.err.mode"))?;
     Ok(Request::SetListeningMode { mode })
 }
 
-fn parse(args: &[&str]) -> Result<Request, &'static str> {
+fn parse(args: &[&str]) -> Result<Request, String> {
     match args {
         ["status"] => Ok(Request::Status),
         ["devices"] => Ok(Request::Devices),
@@ -39,24 +48,35 @@ fn parse(args: &[&str]) -> Result<Request, &'static str> {
         ["connect", address] => connect(address),
         ["disconnect"] => Ok(Request::Disconnect),
         ["mode", value] => mode(value),
-        _ => Err("Invalid command or arguments. Run 'wair-cli --help'."),
+        _ => Err(t("cli.err.invalid")),
     }
 }
 
 fn execute(request: Request) -> Reply {
     let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     let response = wair_win::pipe::tray::request(&bytes).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "Start the matching wair-pods.exe tray app first.".to_string(),
-        _ => format!("Cannot communicate with the tray app: {e}"),
+        std::io::ErrorKind::NotFound => t("cli.err.notRunning"),
+        _ => tf("cli.err.pipe", &[("error", &e.to_string())]),
     })?;
-    serde_json::from_slice(&response).map_err(|e| format!("Invalid tray response: {e}"))?
+    let reply: Reply = serde_json::from_slice(&response)
+        .map_err(|error| tf("cli.err.badResponse", &[("error", &error.to_string())]))?;
+    reply.map_err(|message| t(&message))
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let raw: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = raw.iter().map(String::as_str).collect();
+    let lang = args.iter().position(|arg| *arg == "--lang").and_then(|index| {
+        let code = args.get(index + 1)?.trim();
+        if code.is_empty() || code.starts_with('-') {
+            return None;
+        }
+        args.drain(index..=index + 1);
+        Some(code)
+    });
+    i18n::init(lang);
     let result = match args.as_slice() {
-        [] | ["-h" | "--help" | "help"] => Ok(println!("{HELP}")),
+        [] | ["-h" | "--help" | "help"] => Ok(println!("{}", help())),
         ["-V" | "--version"] => Ok(println!("wair-cli {}", env!("CARGO_PKG_VERSION"))),
         ["mcp"] => mcp::run().map_err(|e| e.to_string()),
         args => match parse(args) {
