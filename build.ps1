@@ -104,17 +104,21 @@ $locales = Join-Path $root 'crates\wair-app\locales'
 New-Item -ItemType Directory (Join-Path $publish 'locales') | Out-Null
 Copy-Item (Join-Path $locales '*.json') (Join-Path $publish 'locales')
 
-$innoKey = 'Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1'
-$candidates = foreach ($key in "HKLM:\SOFTWARE\$innoKey", "HKLM:\SOFTWARE\WOW6432Node\$innoKey", "HKCU:\SOFTWARE\$innoKey") {
-    $location = (Get-ItemProperty $key -ErrorAction Ignore).InstallLocation
-    if ($location) {
-        Join-Path $location 'ISCC.exe'
+$candidates = foreach ($innoVersion in 7, 6) {
+    $innoKey = "Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup ${innoVersion}_is1"
+    foreach ($key in "HKLM:\SOFTWARE\$innoKey", "HKLM:\SOFTWARE\WOW6432Node\$innoKey", "HKCU:\SOFTWARE\$innoKey") {
+        $location = (Get-ItemProperty $key -ErrorAction Ignore).InstallLocation
+        if ($location) {
+            Join-Path $location 'ISCC.exe'
+        }
     }
+    "${env:ProgramFiles(x86)}\Inno Setup $innoVersion\ISCC.exe"
+    "$env:ProgramFiles\Inno Setup $innoVersion\ISCC.exe"
+    "$env:LOCALAPPDATA\Programs\Inno Setup $innoVersion\ISCC.exe"
 }
-$candidates = @($candidates) + "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
 $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) {
-    throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup)'
+    throw 'Inno Setup 6 or 7 not found (winget install JRSoftware.InnoSetup)'
 }
 & $iscc /Qp "/DAppVersion=$Version" (Join-Path $root 'installer\wair-pods.iss')
 if ($LASTEXITCODE -ne 0) {
