@@ -56,7 +56,7 @@ use ui::{blue, label, surface};
 use wair_core::device::{Battery, BatteryStatus, ListeningMode};
 use wair_core::settings::{Capabilities, SettingsStore};
 
-const APP_TITLE: &str = concat!("super-airpods ", env!("CARGO_PKG_VERSION"));
+const APP_TITLE: &str = concat!("Super Airpods ", env!("CARGO_PKG_VERSION"));
 const APP_ID: &str = "org.wair-pods.app";
 const TOAST_FOR: Duration = Duration::from_secs(5);
 /// Height of the titlebar the window draws itself, in points.
