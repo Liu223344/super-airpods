@@ -27,6 +27,39 @@ if ($Matches[1] -ne $Version) {
     throw "Version mismatch: build.ps1 says $Version, Cargo.toml's [workspace.package] says $($Matches[1]). Set both to the same version."
 }
 
+$candidates = foreach ($innoVersion in 7, 6) {
+    $innoKey = "Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup ${innoVersion}_is1"
+    foreach ($key in "HKLM:\SOFTWARE\$innoKey", "HKLM:\SOFTWARE\WOW6432Node\$innoKey", "HKCU:\SOFTWARE\$innoKey") {
+        $location = (Get-ItemProperty $key -ErrorAction Ignore).InstallLocation
+        if ($location) {
+            $location.TrimEnd('\')
+        }
+    }
+    "${env:ProgramFiles(x86)}\Inno Setup $innoVersion"
+    "$env:ProgramFiles\Inno Setup $innoVersion"
+    "$env:LOCALAPPDATA\Programs\Inno Setup $innoVersion"
+}
+$innoFiles = 'ISCC.exe', 'Default.isl', 'Languages\Japanese.isl', 'Languages\Korean.isl',
+    'Languages\German.isl', 'Languages\French.isl', 'Languages\Spanish.isl', 'Languages\Italian.isl'
+$iscc = $null
+$incomplete = @()
+foreach ($innoDir in ($candidates | Select-Object -Unique)) {
+    if (-not (Test-Path -LiteralPath $innoDir -PathType Container)) {
+        continue
+    }
+    $missing = $innoFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $innoDir $_) -PathType Leaf) }
+    if ($missing) {
+        $incomplete += "${innoDir}: missing $($missing -join ', ')"
+        continue
+    }
+    $iscc = Join-Path $innoDir 'ISCC.exe'
+    break
+}
+if (-not $iscc) {
+    $details = if ($incomplete) { $incomplete -join "`n" } else { "No installation found. Required files: $($innoFiles -join ', ')" }
+    throw "Install or repair Inno Setup 7 or 6 with language files (winget install JRSoftware.InnoSetup).`n$details"
+}
+
 $nativeBin = Join-Path $build 'native\bin'
 # Loaded at run time from the exe's folder (wair-audio: models\catalog.rs app_dir, codec\ffmpeg.rs).
 $dlls = 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll', 'onnxruntime.dll', 'deepfilter.dll', 'rnnoise.dll',
@@ -106,18 +139,6 @@ $locales = Join-Path $root 'crates\wair-app\locales'
 New-Item -ItemType Directory (Join-Path $publish 'locales') | Out-Null
 Copy-Item (Join-Path $locales '*.json') (Join-Path $publish 'locales')
 
-$innoKey = 'Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1'
-$candidates = foreach ($key in "HKLM:\SOFTWARE\$innoKey", "HKLM:\SOFTWARE\WOW6432Node\$innoKey", "HKCU:\SOFTWARE\$innoKey") {
-    $location = (Get-ItemProperty $key -ErrorAction Ignore).InstallLocation
-    if ($location) {
-        Join-Path $location 'ISCC.exe'
-    }
-}
-$candidates = @($candidates) + "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-$iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) {
-    throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup)'
-}
 & $iscc /Qp "/DAppVersion=$Version" (Join-Path $root 'installer\wair-pods.iss')
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed ($LASTEXITCODE)"
