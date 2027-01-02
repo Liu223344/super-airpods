@@ -79,6 +79,19 @@ fn the_heart_overlay_round_trips_and_clamps() {
 }
 
 #[test]
+fn heart_ear_preference_round_trip() {
+    use crate::device::HeartEar;
+    let (mut s, _) = parse("{}");
+    assert_eq!(s.ui.heart_ear, HeartEar::Auto);
+    for ear in [HeartEar::Left, HeartEar::Right, HeartEar::Auto] {
+        s.ui.heart_ear = ear;
+        let saved = s.to_json();
+        assert_eq!(saved.contains("heartEarPreference"), ear != HeartEar::Auto);
+        assert_eq!(parse(&saved).0.ui.heart_ear, ear);
+    }
+}
+
+#[test]
 fn the_heart_rate_switch_round_trips() {
     let (mut s, _) = parse("{}");
     assert!(!s.to_json().contains("heartRate"), "absent until set, as in the C# app's files");

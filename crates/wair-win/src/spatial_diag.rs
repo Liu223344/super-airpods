@@ -1,8 +1,9 @@
 //! Read-only diagnostics for Windows' audio stack and built-in spatial sound settings
 //! (Windows Sonic, Dolby Atmos, DTS Headphone:X, etc.) to catch double-spatialization conflicts.
 
+use std::io;
+
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender,
 };
@@ -29,12 +30,21 @@ pub enum SpatialConflict {
     ThirdParty(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderFormatStatus {
+    #[default]
+    NotChecked,
+    Failed,
+    Supported,
+    Mismatch { suggested_rate: Option<u32> },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpatialDiagnostics {
     pub default_endpoint_id: Option<String>,
     pub default_is_airpods: Option<bool>,
     pub stereo_active: Option<bool>,
-    pub format_mismatch: Option<Option<u32>>,
+    pub render_format: RenderFormatStatus,
     pub virtual_cable_present: bool,
     pub conflict: SpatialConflict,
 }
@@ -50,11 +60,8 @@ pub fn inspect(address: Option<u64>) -> SpatialDiagnostics {
     if let Some(addr) = address {
         diag.stereo_active = audio::stereo_endpoint_active(addr).ok().flatten();
         diag.default_is_airpods = audio::is_default_output(addr).ok();
-        diag.format_mismatch = match audio::check_render_format(addr) {
-            Ok(RenderFormat::Mismatch { link_rates, .. }) => Some(link_rates.first().copied()),
-            _ => None,
-        };
     }
+    diag.render_format = render_format_status(address, audio::check_render_format);
 
     unsafe {
         let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
@@ -87,6 +94,20 @@ pub fn inspect(address: Option<u64>) -> SpatialDiagnostics {
         }
     }
     diag
+}
+
+fn render_format_status(
+    address: Option<u64>,
+    check: impl FnOnce(u64) -> io::Result<RenderFormat>,
+) -> RenderFormatStatus {
+    match address.map(check) {
+        None | Some(Ok(RenderFormat::NoEndpoint)) => RenderFormatStatus::NotChecked,
+        Some(Err(_)) => RenderFormatStatus::Failed,
+        Some(Ok(RenderFormat::Ok { .. })) => RenderFormatStatus::Supported,
+        Some(Ok(RenderFormat::Mismatch { link_rates, .. })) => {
+            RenderFormatStatus::Mismatch { suggested_rate: link_rates.first().copied() }
+        }
+    }
 }
 
 unsafe fn endpoint_friendly_name(endpoint: &IMMDevice) -> Option<String> {
@@ -155,10 +176,8 @@ fn read_spatial_sound_state(endpoint_id: &str) -> SpatialConflict {
 /// Decodes a `RegQueryValueExW` result for the endpoint spatial-audio property without conflating
 /// read failures or unrecognized formats with "confirmed off".
 fn decode_spatial_reg_value(query: Result<(), u32>, reg_type: u32, raw: &[u8]) -> SpatialConflict {
-    match query {
-        Err(code) if code == ERROR_FILE_NOT_FOUND.0 => return SpatialConflict::None,
-        Err(_) => return SpatialConflict::Unknown,
-        Ok(()) => {}
+    if query.is_err() {
+        return SpatialConflict::Unknown;
     }
     if reg_type != REG_SZ.0 && reg_type != REG_EXPAND_SZ.0 {
         return SpatialConflict::Unknown;
@@ -193,10 +212,60 @@ unsafe fn pwstr_to_string(p: PWSTR) -> String {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
     use super::*;
 
     fn utf16le_bytes(s: &str) -> Vec<u8> {
         s.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn render_format_is_not_checked_without_connection() {
+        assert_eq!(SpatialDiagnostics::default().render_format, RenderFormatStatus::NotChecked);
+        assert_eq!(
+            render_format_status(None, |_| panic!("format check needs a connected pair")),
+            RenderFormatStatus::NotChecked,
+        );
+    }
+
+    #[test]
+    fn render_format_is_not_checked_without_active_endpoint() {
+        assert_eq!(
+            render_format_status(Some(1), |_| Ok(RenderFormat::NoEndpoint)),
+            RenderFormatStatus::NotChecked,
+        );
+    }
+
+    #[test]
+    fn render_format_reports_query_failure() {
+        assert_eq!(
+            render_format_status(Some(1), |_| Err(io::ErrorKind::PermissionDenied.into())),
+            RenderFormatStatus::Failed,
+        );
+    }
+
+    #[test]
+    fn render_format_reports_explicit_support() {
+        assert_eq!(
+            render_format_status(Some(1), |_| Ok(RenderFormat::Ok { rate: 48_000 })),
+            RenderFormatStatus::Supported,
+        );
+    }
+
+    #[test]
+    fn render_format_reports_mismatch_with_or_without_suggested_rate() {
+        assert_eq!(
+            render_format_status(Some(1), |_| Ok(RenderFormat::Mismatch {
+                rate: 48_000,
+                link_rates: vec![44_100, 32_000],
+            })),
+            RenderFormatStatus::Mismatch { suggested_rate: Some(44_100) },
+        );
+        assert_eq!(
+            render_format_status(Some(1), |_| Ok(RenderFormat::Mismatch { rate: 48_000, link_rates: vec![] })),
+            RenderFormatStatus::Mismatch { suggested_rate: None },
+        );
     }
 
     #[test]
@@ -212,9 +281,7 @@ mod tests {
     fn decodes_spatial_registry_values_distinguishing_errors_unknown_off_and_enabled() {
         // Read failure (e.g. ERROR_ACCESS_DENIED = 5) -> Unknown, never None.
         assert_eq!(decode_spatial_reg_value(Err(5), REG_SZ.0, &[]), SpatialConflict::Unknown);
-
-        // Missing value (ERROR_FILE_NOT_FOUND = 2) -> confirmed off (None).
-        assert_eq!(decode_spatial_reg_value(Err(ERROR_FILE_NOT_FOUND.0), 0, &[]), SpatialConflict::None);
+        assert_eq!(decode_spatial_reg_value(Err(ERROR_FILE_NOT_FOUND.0), 0, &[]), SpatialConflict::Unknown);
 
         // Explicit off via empty string or zero GUID -> None.
         assert_eq!(decode_spatial_reg_value(Ok(()), REG_SZ.0, &utf16le_bytes("")), SpatialConflict::None);

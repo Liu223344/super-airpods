@@ -101,10 +101,38 @@ fn settings_and_capabilities() {
     apply(&setting(setting::HEARING_ASSIST, 0x01, 0), &mut s, 0);
     assert!(s.hearing_aid_enabled());
 
-    // Adaptive strength only reveals the Adaptive feature.
+    assert_eq!(s.adaptive_strength(), None);
     let c = apply(&setting(setting::ADAPTIVE_STRENGTH, 0x32, 0), &mut s, 0);
-    assert_eq!(c, Change::CAPABILITIES);
+    assert_eq!(c, Change::CAPABILITIES | Change::SETTINGS);
     assert!(s.capabilities().has(Capabilities::ADAPTIVE));
+    assert_eq!(s.adaptive_strength(), Some(50));
+    for level in [0, 37, 100] {
+        let packet = setting(setting::ADAPTIVE_STRENGTH, level, 0);
+        assert_eq!(apply(&packet, &mut s, 0), Change::SETTINGS);
+        assert_eq!(s.adaptive_strength(), Some(level));
+        assert_eq!(apply(&packet, &mut s, 0), Change::NONE);
+    }
+    assert_eq!(apply(&setting(setting::ADAPTIVE_STRENGTH, 101, 0), &mut s, 0), Change::NONE);
+    assert_eq!(s.adaptive_strength(), Some(100));
+}
+
+#[test]
+fn mode_hint_never_overrides_a_report_or_changes_device_state() {
+    let mut s = state();
+    assert_eq!(s.pending_mode_hint(), None);
+    s.remembered_settings.listening_mode = Some(2);
+    assert_eq!(s.pending_mode_hint(), Some(ListeningMode::NoiseCancellation));
+    let mut prev = state();
+    prev.report_listening_mode(3, 0);
+    s.carry_over(prev);
+    assert_eq!(s.pending_mode_hint(), Some(ListeningMode::Transparency));
+    assert_eq!(s.listening_mode(), None);
+    let mut missing = s.clone();
+    missing.finish_initial_report();
+    assert_eq!(missing.pending_mode_hint(), None);
+    assert!(s.report_listening_mode(4, 1));
+    assert_eq!(s.pending_mode_hint(), None);
+    assert_eq!(s.listening_mode(), Some(ListeningMode::Adaptive));
 }
 
 #[test]
@@ -202,6 +230,32 @@ fn proximity_keys_reply() {
 
 /// A protobuf field: key varint then the value.
 #[test]
+fn heart_guidance_requires_fresh_wear_and_switches_only_above_ten_points() {
+    use crate::device::HeartEar::{Left, Right};
+    let mut s = state();
+    let battery = |l, r| packet(4, &[2, 4, 1, l, 2, 1, 2, 1, r, 2, 1]);
+    apply(&battery(80, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, None);
+    apply(&packet(6, &[0, 0]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    apply(&battery(65, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    apply(&battery(64, 75), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Right));
+    apply(&packet(6, &[0, 1]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Left));
+    assert_eq!(s.heart_inferred, None);
+    s.heart_rate = HeartRateStatus::Starting;
+    apply(&heart_rate_frame(72, 0x90, 1), &mut s, 0);
+    assert_eq!(s.heart_inferred, Some(Left));
+    apply(&packet(6, &[2, 0]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, Some(Right));
+    assert_eq!(s.heart_inferred, None);
+    apply(&packet(6, &[2, 2]), &mut s, 0);
+    assert_eq!(s.heart_suggestion, None);
+}
+
+#[test]
 fn heart_rate_readings() {
     assert_eq!(parse_heart_rate(&heart_rate_frame(72, 0x90, 1)), Some((72, 0x90)));
     assert_eq!(parse_heart_rate(&heart_rate_frame(72, 0x90, 2)), None, "log type");
@@ -217,6 +271,19 @@ fn heart_rate_readings() {
     assert!(c.contains(Change::HEART_RATE));
     assert_eq!((s.heart_rate_bpm, s.heart_rate), (Some(64), HeartRateStatus::Streaming));
     assert!(s.heart_rate_supported());
+}
+
+#[test]
+fn paused_heart_samples_never_update_head_tracking() {
+    let mut s = state();
+    s.heart_rate = HeartRateStatus::Paused;
+    let mut frame = heart_rate_frame(74, 0x90, 1);
+    frame.resize(72, 0);
+    for _ in 0..2 {
+        assert!(!apply(&frame, &mut s, 0).contains(Change::HEAD_POSE));
+    }
+    assert_eq!(s.head_pose, None);
+    assert_eq!(s.heart_rate_bpm, None);
 }
 
 #[test]

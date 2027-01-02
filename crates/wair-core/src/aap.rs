@@ -122,7 +122,7 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
     if !has_header(p) {
         return Change::NONE;
     }
-    match opcode(p) {
+    let change = match opcode(p) {
         0x04 if p.len() >= 7 => apply_battery(p, state),
         0x06 if p.len() >= 8 => apply_ear(p, state),
         // Bud role (apple-wireshark AACP dissector): 01 = left is primary, 02 = right is primary.
@@ -137,10 +137,11 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
             };
             changed | state.observe(capability_of(p[6], p[7]))
         }
-        0x17 => {
-            let hr = apply_heart_rate(p, state);
-            if hr.is_empty() { apply_head_pose(p, state) } else { hr }
-        }
+        // Ignored heart samples are still heart packets, even when they cause no change.
+        0x17 => match parse_heart_rate(p) {
+            Some((bpm, confidence)) => apply_heart_rate(state, bpm, confidence),
+            None => apply_head_pose(p, state),
+        },
         0x1D if p.len() >= 12 => apply_device_info(p, state),
         0x4B if p.len() >= 10 => {
             if state.conversation_level == Some(p[9]) {
@@ -154,7 +155,11 @@ pub fn apply(p: &[u8], state: &mut DeviceState, now_ms: u64) -> Change {
             changed | state.observe(Capabilities(Capabilities::MEDIA_ASSIST))
         }
         _ => Change::NONE,
+    };
+    if change.contains(Change::EAR) || change.contains(Change::BATTERY) {
+        state.update_heart_guidance();
     }
+    change
 }
 
 /// Parses the 0x31 reply: count, then {type u16, length u16, key} entries. `None` if this is not a
@@ -272,7 +277,8 @@ pub fn apply_setting(p: &[u8], state: &mut DeviceState) -> Change {
             let b = state.set_hearing_aid_enabled(p[8]);
             if a | b { Change::SETTINGS } else { Change::NONE }
         }
-        MIC_SIDE | EAR_DETECTION | PRESS_SPEED | HOLD_DURATION | ONE_BUD_ANC | TONE_VOLUME | PERSONALIZED_VOLUME
+        ADAPTIVE_STRENGTH if value > 100 => Change::NONE,
+        ADAPTIVE_STRENGTH | MIC_SIDE | EAR_DETECTION | PRESS_SPEED | HOLD_DURATION | ONE_BUD_ANC | TONE_VOLUME | PERSONALIZED_VOLUME
         | CONVERSATION_AWARENESS | HEARING_ASSIST | ALLOW_OFF | STEM_MODES => {
             if state.set_setting(id, value) { Change::SETTINGS } else { Change::NONE }
         }
@@ -345,14 +351,16 @@ pub fn parse_head_pose(p: &[u8]) -> Option<HeadPose> {
     Some(HeadPose { yaw, pitch, roll })
 }
 
-fn apply_heart_rate(p: &[u8], state: &mut DeviceState) -> Change {
-    let Some((bpm, confidence)) = parse_heart_rate(p) else { return Change::NONE };
+fn apply_heart_rate(state: &mut DeviceState, bpm: u8, confidence: u8) -> Change {
+    // Ignore delayed samples from the old stream after removal.
+    if !state.accepts_heart_sample() {
+        return state.observe(Capabilities(Capabilities::HEART_RATE));
+    }
+    state.heart_inferred = state.single_worn_ear();
     state.heart_rate_bpm = Some(bpm);
     state.heart_rate_confidence = confidence;
     state.heart_rate_available = true;
-    if state.heart_rate != HeartRateStatus::Off {
-        state.heart_rate = HeartRateStatus::Streaming;
-    }
+    state.heart_rate = HeartRateStatus::Streaming;
     Change::HEART_RATE | state.observe(Capabilities(Capabilities::HEART_RATE))
 }
 

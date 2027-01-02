@@ -4,11 +4,11 @@
 
 # super-airpods
 
-简体中文 · [English (upstream guide)](README.en.md)
+简体中文 · [English](README.en.md)
 
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
-[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.5.8/wair-pods-Setup.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
+[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
 
 Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
@@ -16,6 +16,8 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 > [!IMPORTANT]
 > **安装前请确认你有备用输入设备。** 完整功能会更改兼容蓝牙适配器的驱动配置。部分用户反馈安装后蓝牙鼠标等外设无法连接。若日常只用蓝牙键鼠，建议先接上有线设备或准备好触控板。出现异常时请看[卸载与恢复](#卸载与恢复)。
+
+[心率记录与悬浮窗](#心率记录与悬浮窗) · [电量与声音传输](#电量与声音传输) · [首次安装](#首次安装) · [常见问题](#兼容性与常见问题)
 
 ## 从开盒到听歌
 
@@ -36,9 +38,23 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 | 点击绿色「已连接」 | 断开连接。未连接时，将鼠标移到状态按钮上可重新连接 |
 | 右键点击托盘图标 | 选择「设置」打开完整界面 |
 
+## 电量与声音传输
+
+<p align="center">
+  <img src="docs/zh/battery.png" width="38%" alt="电池详情显示左右耳电量差、放电曲线和预计续航">
+  <img src="docs/zh/sources.png" width="38%" alt="声音传输页分别显示 AirPlay 接收器和蓝牙手机的输入增益">
+</p>
+
+**电池详情**可切换左耳、右耳和充电盒。充电盒有时不回报电量，可以把一只耳机放回盒内，保持开盖再看。没有读数不代表电量为零。
+
+**声音传输**可以让手机和电脑的声音一起从 AirPods 播放。先确认页面顶部的默认输出是 AirPods，再选择一种方式。
+
+- **蓝牙**：在 Windows 中配对手机，再在「声音传输」里连接。声音小时先检查手机媒体音量，支持独立增益的设备可从 0 dB 逐档调高。出现失真时调低增益。
+- **AirPlay**：按提示下载并启动接收器。让 iPhone 和电脑连到同一局域网，在控制中心的播放器里选择「super-airpods」。带蓝牙图标的电脑名称走蓝牙。接收器运行中只说明它在等待连接。
+
 ## 首次安装
 
-1. 下载 [wair-pods-Setup.exe](https://github.com/Liu223344/super-airpods/releases/download/0.5.8/wair-pods-Setup.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
+1. 下载 [super-airpods.exe](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
 2. 使用管理员权限运行安装向导。super-airpods 沿用旧版的安装标识，会覆盖已有版本。0.5.4 或更早的版本仍检查原项目，请手动下载并安装新版。
 3. 按向导完成安装，如提示重启请重启。首次打开时阅读欢迎页，在 Windows 蓝牙设置中配对 AirPods。
 4. 右键托盘图标进入「设置」，在 Windows 设置页找到「AirPods 充电盒弹窗」和「打开充电盒时连接」。想手动决定何时连接，就关闭后者并从弹窗点「连接」。
@@ -49,13 +65,13 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 在安装包所在文件夹打开 PowerShell，运行以下命令。
 
 ```powershell
-Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
+Get-FileHash .\super-airpods.exe -Algorithm SHA256
 ```
 
-`0.5.8` 的校验值为
+`0.6.0` 的校验值为
 
 ```text
-65714d5567d94d3219a94665542e61d67e08f7af61d288cbfb621825f2674582
+dc16ed0b0b7f46f102563e29e5a5774dd297e74f81313d29ad4d2392776a95c3
 ```
 
 </details>
@@ -64,10 +80,21 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 连接支持心率测量的 AirPods Pro 3，在「Windows 设置 → 心率」中开启测量。心率记录保存在本机。
 
+<p align="center">
+  <img src="docs/zh/heart.png" width="38%" alt="心率测量开关、实时读数与悬浮窗设置">
+  <img src="docs/zh/history.png" width="38%" alt="心率记录放大至五分钟，最新值为 72，悬停位置的历史读数为 87">
+</p>
+
 - **查看趋势**。默认显示 00:00 至 24:00 的记录。鼠标移到曲线上，红色提示框会显示对应时间和心率，左上角始终保留最近一次测量值和时间。
 - **跟随最新心率**。点击 ▶ 从全天切到最近 5 分钟，或沿用当前缩放范围。点击 ⏸ 暂停跟随，测量和记录继续进行。
 - **查看其他时段**。用「−」「+」缩放时间轴，放大后拖动滑块或曲线即可回看。手动拖动会暂停跟随。
 - **在屏幕上显示心率**。透明悬浮窗支持曲线加数字或仅数字，可调整位置、大小、颜色和置顶状态。
+
+| 曲线与数字 | 仅数字 |
+| :---: | :---: |
+| <img src="docs/zh/trend.png" width="230" alt="透明心率曲线和 72 BPM"> | <img src="docs/zh/bpm.png" width="230" alt="按心率区间着色的 128 BPM"> |
+
+[备份与还原心率记录](#备份与还原心率记录) · 截图均为演示数据，心率读数仅供参考。
 
 ## 版本更新
 
@@ -91,7 +118,7 @@ Get-FileHash .\wair-pods-Setup.exe -Algorithm SHA256
 
 **AirPods 2、Pro 和 Max 能用吗？**
 
-项目支持 AirPods、AirPods Pro 和 AirPods Max 系列的电量显示。AirPods 2 没有主动降噪，软件无法添加此功能。Max 使用头戴检测。各代机型的功能差异见[原项目兼容性说明](README.en.md#supported-airpods)。
+项目支持 AirPods、AirPods Pro 和 AirPods Max 系列的电量显示。AirPods 2 没有主动降噪，软件无法添加此功能。Max 使用头戴检测。各代机型的功能差异见[英文兼容性说明](README.en.md#supported-airpods)。
 
 **打游戏时能边听边开麦吗？**
 
@@ -128,6 +155,36 @@ Windows 的音频连接和耳机控制通道可以处于不同状态。请按首
 3. 如果应用无法启动，打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 **super-airpods**（旧版为 **wair-pods**），选择「卸载」。卸载程序会尝试恢复 Windows 原有的蓝牙驱动。
 4. 重启电脑并检查蓝牙。如果仍有异常，请记录设备管理器中的错误代码，并使用电脑厂商提供的对应型号蓝牙驱动进行修复。
 
+## CLI 与 MCP
+
+先在同一 Windows 登录会话中启动本次构建的 `wair-pods.exe`。以下命令在项目根目录执行，安装后也可以从安装目录运行 `wair-cli.exe`。
+
+```powershell
+.\target\debug\wair-cli.exe devices
+.\target\debug\wair-cli.exe connect 001122334455  # 替换成 devices 返回的地址
+.\target\debug\wair-cli.exe status
+.\target\debug\wair-cli.exe battery
+.\target\debug\wair-cli.exe mode anc              # off, transparency, adaptive, anc
+.\target\debug\wair-cli.exe disconnect
+```
+
+设备命令向标准输出写入 JSON。退出码 0 表示查询成功或请求已提交，1 表示操作失败，2 表示参数有误。连接和断开异步执行，可用 `status` 确认结果。未连接时返回 `connected: false`，电量未知时为 `null`，`batteryCached` 表示沿用上次读数。
+
+在支持 stdio 的 MCP 客户端配置中填写可执行文件的绝对路径。下面使用默认安装路径。
+
+```json
+{
+  "mcpServers": {
+    "super-airpods": {
+      "command": "C:\\Program Files\\wair-pods\\wair-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+工具包括 `list_devices`、`get_status`、`get_battery`、`connect`、`disconnect`、`set_listening_mode`。
+
 ## 从源码构建
 
 使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。打包安装程序还需要 Inno Setup 6。详细依赖见[构建说明](README.en.md#building-from-source)。
@@ -140,10 +197,10 @@ cargo test --locked
 .\build.ps1
 ```
 
-安装包输出到 `dist\wair-pods-Setup.exe`。复现本次发布时，请先切换到标签 `0.5.8`。
+复现 0.6.0 时，请在构建前切换到标签 `0.6.0`。主安装包为 `dist\super-airpods.exe`。
 
 ## 项目来源与许可
 
-super-airpods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md)。本仓库独立维护，安装包文件名保留为 wair-pods-Setup.exe，以兼容旧版更新器。
+super-airpods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md#credits-and-license)。本仓库独立维护，0.6.0 同时提供内容相同的 `wair-pods-Setup.exe` 供旧版自动更新。
 
 项目按 [GPL-3.0](LICENSE) 发布，第三方组件及许可见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。本项目与 Apple Inc. 无隶属关系，未获其赞助或认可。AirPods 等商标归各自权利人所有。

@@ -4,7 +4,7 @@
 
 use rune::{El, TextStyle, col, row, text};
 use wair_core::device::SpatialMode;
-use wair_win::spatial_diag::SpatialConflict;
+use wair_win::spatial_diag::{RenderFormatStatus, SpatialConflict};
 
 use crate::backend::{Live, Snapshot};
 use crate::i18n::{t, tf};
@@ -44,6 +44,15 @@ pub fn spatial_diag(snap: &Snapshot, live: Option<&Live>, p: &Pal) -> Vec<El> {
         SpatialConflict::ThirdParty(name) => (tf("spatial.diag.conflictThirdParty", &[("name", name)]), ui::amber()),
         SpatialConflict::Unknown => (t("spatial.diag.conflictUnknown"), p.label2),
     };
+    let (format_text, format_color) = match diag.render_format {
+        RenderFormatStatus::NotChecked => (t("spatial.diag.formatNotChecked"), p.label2),
+        RenderFormatStatus::Failed => (t("spatial.diag.formatFailed"), ui::red()),
+        RenderFormatStatus::Supported => (t("spatial.diag.formatOk"), ui::green()),
+        RenderFormatStatus::Mismatch { suggested_rate: Some(rate) } => {
+            (tf("spatial.diag.formatMismatchRate", &[("rate", &rate.to_string())]), ui::amber())
+        }
+        RenderFormatStatus::Mismatch { suggested_rate: None } => (t("spatial.diag.formatMismatch"), ui::amber()),
+    };
     let conflict_rows = vec![
         diag_row("diag-conflict", &t("spatial.diag.windowsSpatial"), &conflict_text, conflict_color, p),
         diag_row(
@@ -76,17 +85,7 @@ pub fn spatial_diag(snap: &Snapshot, live: Option<&Live>, p: &Pal) -> Vec<El> {
             },
             p,
         ),
-        diag_row(
-            "diag-format",
-            &t("spatial.diag.format"),
-            &match diag.format_mismatch {
-                None => t("spatial.diag.formatOk"),
-                Some(Some(rate)) => tf("spatial.diag.formatMismatchRate", &[("rate", &rate.to_string())]),
-                Some(None) => t("spatial.diag.formatMismatch"),
-            },
-            if diag.format_mismatch.is_some() { ui::amber() } else { ui::green() },
-            p,
-        ),
+        diag_row("diag-format", &t("spatial.diag.format"), &format_text, format_color, p),
         diag_row(
             "diag-cable",
             &t("spatial.diag.virtualCable"),

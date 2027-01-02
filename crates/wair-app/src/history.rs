@@ -77,8 +77,9 @@ fn measurement(frame: &[u8]) -> Option<u8> {
     wair_core::aap::parse_heart_rate(frame).map(|(bpm, _)| bpm)
 }
 
-pub fn record(frame: &[u8]) -> Option<u8> {
+pub fn record(frame: &[u8], active: impl FnOnce() -> bool) -> Option<u8> {
     let bpm = measurement(frame)?;
+    if !active() { return None; }
     if let Some(tx) = RECORDER.get() {
         let (date, second) = local_stamp();
         let _ = tx.send(Message::Add(date, Reading { second, bpm }));
@@ -239,6 +240,7 @@ mod tests {
         payload[15] = 0x20;
         frame.extend(payload);
         assert_eq!(measurement(&frame), Some(75));
+        assert_eq!(record(&frame, || false), None);
         frame[22] = 32;
         assert_eq!(measurement(&frame), None);
         frame[22] = 150;
