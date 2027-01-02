@@ -428,7 +428,7 @@ impl Session {
     pub fn set_media_assist_calls(&self, on: bool) -> Result<bool, CommandError> { self.inner.set_hearing_modes(None, Some(on), None) }
     pub fn set_media_assist_media(&self, on: bool) -> Result<bool, CommandError> { self.inner.set_hearing_modes(None, None, Some(on)) }
 
-    /// Request orientation packets for the head tracking preview.
+    /// Selects the LibrePods standard head-tracking stream for this session.
     pub fn set_head_tracking(&self, on: bool) -> bool {
         let packet: &[u8] = if on { &aap::HEAD_TRACKING_START } else { &aap::HEAD_TRACKING_STOP };
         let ok = self.inner.write(packet);

@@ -26,8 +26,8 @@ use wair_audio::media::keep_alive::{LowLatencyKeepAlive, PlaySound};
 use wair_audio::mixer::{MicFeed, Mixer, MixerEvent, PairSource};
 use wair_audio::pipeline::{MicHost, MicPipeline, MicSession, MicSlot, MicStatus, StageLoad};
 use wair_audio::virtual_mic::{MicPipe, VirtualMic};
-use wair_core::device::Change;
-use wair_core::session::Event;
+use wair_core::device::{Change, HeadPose, SpatialMode};
+use wair_core::session::{Event, Session};
 use wair_core::settings::{HostSettings, MicConfig};
 use wair_win::bluetooth::ContainerGuid;
 use wair_win::default_input::DefaultInput;
@@ -41,6 +41,8 @@ enum Feed {
     Detached(u64),
     /// An event of the attached session that ear pause, ducking or the mic pipeline reads.
     Changed(u64, Change),
+    SpatialPose(u64),
+    SpatialMode(Arc<Session>, SpatialMode),
     PairsChanged,
     /// Windows refreshed the endpoints or the attached pair gained/lost its virtual mic.
     InputsChanged,
@@ -246,9 +248,18 @@ impl Media {
     pub fn detached(&self, address: u64) { self.post(Feed::Detached(address)); }
 
     pub fn changed(&self, address: u64, change: Change) {
+        if change.contains(Change::HEAD_POSE) {
+            self.spatial_changed(address);
+        }
         if change.0 & (WATCHED | MIC_WATCHED) != 0 {
             self.post(Feed::Changed(address, change));
         }
+    }
+
+    pub fn spatial_changed(&self, address: u64) { self.post(Feed::SpatialPose(address)); }
+
+    pub fn request_spatial_mode(&self, session: Arc<Session>, mode: SpatialMode) -> bool {
+        self.tx.send(Feed::SpatialMode(session, mode)).is_ok()
     }
 
     /// A mic packet, call audio, or the HD voice link's state or data of the attached session:
@@ -312,6 +323,7 @@ impl Media {
                 Feed::Detached(a) => {
                     if address == Some(a) {
                         fed = None;
+                        self.mixer.set_spatial_pose(None);
                     }
                     // Waits for the mic thread to reset, so the next attach starts clean.
                     self.mic.detached(a);
@@ -319,6 +331,24 @@ impl Media {
                     self.ear_pause.detached(a);
                     self.ducker.detached(a);
                     self.keep_alive.detached(a);
+                }
+                Feed::SpatialPose(pose_address) => {
+                    if address != Some(pose_address) {
+                        continue;
+                    }
+                    let Some(core) = backend::get() else { continue };
+                    let Some(session) = core.session().filter(|s| s.address() == pose_address) else { continue };
+                    let (mode, zero) = core.spatial_settings();
+                    let raw = session.state().head_pose;
+                    self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
+                }
+                Feed::SpatialMode(session, mode) => {
+                    let Some(core) = backend::get() else { continue };
+                    if let Some(zero) = core.apply_spatial_mode(&session, mode) {
+                        let raw = session.state().head_pose;
+                        self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
+                        core.mark();
+                    }
                 }
                 Feed::Changed(a, change) => {
                     if address != Some(a) {
@@ -339,6 +369,7 @@ impl Media {
                 Feed::InputsChanged => self.follow_input(&mut fed),
                 Feed::Mixer(event) => match event {
                     MixerEvent::DevicesChanged => self.follow_input(&mut fed),
+                    MixerEvent::SpatialChanged => {},
                     MixerEvent::DefaultInputChanged { role, endpoint } => {
                         if let Some(input) = fed.as_mut().and_then(|pair| pair.input.as_mut()) {
                             input.input_changed(role, endpoint.as_deref());
@@ -408,6 +439,26 @@ impl Media {
         self.ducker.attached(address, &host);
         self.keep_alive.attached(address, &host);
     }
+}
+
+fn listener_pose(mode: SpatialMode, raw: Option<HeadPose>, zero: HeadPose) -> Option<HeadPose> {
+    match mode {
+        SpatialMode::Off => None,
+        SpatialMode::Fixed => Some(HeadPose::default()),
+        SpatialMode::HeadTracked => Some(raw.map(|pose| pose.relative_to(zero)).unwrap_or_default()),
+    }
+}
+
+#[test]
+fn spatial_modes_bypass_center_or_follow_the_calibrated_pose() {
+    let zero = HeadPose { yaw: 12.0, pitch: 4.0, roll: 0.0 };
+    let turned = HeadPose { yaw: 32.0, pitch: -2.0, roll: 0.0 };
+    assert_eq!(listener_pose(SpatialMode::Off, Some(turned), zero), None);
+    assert_eq!(listener_pose(SpatialMode::Fixed, Some(turned), zero), Some(HeadPose::default()));
+    assert_eq!(listener_pose(SpatialMode::HeadTracked, None, zero), Some(HeadPose::default()));
+    assert_eq!(listener_pose(SpatialMode::HeadTracked, Some(zero), zero), Some(HeadPose::default()));
+    let relative = listener_pose(SpatialMode::HeadTracked, Some(turned), zero).unwrap();
+    assert_eq!((relative.yaw, relative.pitch), (20.0, -6.0));
 }
 
 fn mark() {
