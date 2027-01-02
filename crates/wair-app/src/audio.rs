@@ -23,7 +23,7 @@ use wair_audio::codec::voice_encoder::{self, OpenLoopback};
 use wair_audio::media::ducker::ConversationDucker;
 use wair_audio::media::ear_pause::EarPause;
 use wair_audio::media::keep_alive::{LowLatencyKeepAlive, PlaySound};
-use wair_audio::mixer::{MicFeed, Mixer, PairSource};
+use wair_audio::mixer::{MicFeed, Mixer, MixerEvent, PairSource};
 use wair_audio::pipeline::{MicHost, MicPipeline, MicSession, MicSlot, MicStatus, StageLoad};
 use wair_audio::virtual_mic::{MicPipe, VirtualMic};
 use wair_core::device::Change;
@@ -44,6 +44,8 @@ enum Feed {
     PairsChanged,
     /// Windows refreshed the endpoints or the attached pair gained/lost its virtual mic.
     InputsChanged,
+    /// An ordered Windows input notification from the mixer.
+    Mixer(MixerEvent),
     /// Limited mode: the pair Windows has linked, with no session.
     Linked(Option<u64>),
     /// The core's runtime is up: feeds a session that attached before it was.
@@ -206,8 +208,8 @@ impl Media {
             Arc::new(VirtualMic::new(connect, state_changed))
         }));
         let inputs = tx.clone();
-        let mixer = Mixer::new(profile, Arc::new(Pairs), Some(mic.clone() as Arc<dyn MicFeed>), move || {
-            let _ = inputs.send(Feed::InputsChanged);
+        let mixer = Mixer::new(profile, Arc::new(Pairs), Some(mic.clone() as Arc<dyn MicFeed>), move |event| {
+            let _ = inputs.send(Feed::Mixer(event));
             mark();
         });
         let failures = Arc::new(AtomicU32::new(0));
@@ -334,14 +336,20 @@ impl Media {
                     self.ducker.changed(change, &state);
                 }
                 Feed::PairsChanged => self.mixer.pairs_changed(),
-                Feed::InputsChanged => {
-                    let Some(pair) = &mut fed else { continue };
-                    if !auto_switch_input() || self.mic.status() == MicStatus::Unsupported {
-                        pair.input = None;
-                    } else {
-                        pair.input.get_or_insert_with(DefaultInput::capture).follow(pair.address);
+                Feed::InputsChanged => self.follow_input(&mut fed),
+                Feed::Mixer(event) => match event {
+                    MixerEvent::DevicesChanged => self.follow_input(&mut fed),
+                    MixerEvent::DefaultInputChanged { role, endpoint } => {
+                        if let Some(input) = fed.as_mut().and_then(|pair| pair.input.as_mut()) {
+                            input.input_changed(role, endpoint.as_deref());
+                        }
                     }
-                }
+                    MixerEvent::EndpointUnavailable(endpoint) => {
+                        if let Some(input) = fed.as_mut().and_then(|pair| pair.input.as_mut()) {
+                            input.endpoint_unavailable(&endpoint);
+                        }
+                    }
+                },
                 Feed::Linked(a) => {
                     if a == linked {
                         continue;
@@ -370,6 +378,15 @@ impl Media {
                 }
                 Feed::Stop => return,
             }
+        }
+    }
+
+    fn follow_input(&self, fed: &mut Option<Attached>) {
+        let Some(pair) = fed else { return };
+        if !auto_switch_input() || self.mic.status() == MicStatus::Unsupported {
+            pair.input = None;
+        } else {
+            pair.input.get_or_insert_with(DefaultInput::capture).follow(pair.address);
         }
     }
 
