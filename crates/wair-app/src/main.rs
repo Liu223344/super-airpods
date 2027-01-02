@@ -24,6 +24,7 @@
 mod audio;
 mod backend;
 mod battery_details;
+mod wear;
 mod battery_log;
 mod case_popup;
 mod external;
@@ -330,7 +331,8 @@ fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
     let any = [dev.left, dev.right, dev.case, dev.headphone].iter().any(Option::is_some);
     Some(col().w_full().gap(6.0).items_center()
         .children(any.then(|| popup::battery_row(&dev, HOME_ART_W, p).py(4.0)))
-        .child(battery_details::panel(s, live, d.model.single_battery, p)))
+        .child(battery_details::panel(s, live, d.model.single_battery, p))
+        .child(wear::panel(s, &live.wear, p)))
 }
 
 /// The home card's art width (2:1, as on the case card); its batteries sit under its two halves.
@@ -739,6 +741,10 @@ fn demo_state() -> State {
     };
     let mut s = State { page, ..state_from(snap) };
     s.timeline.demo = true;
+    if args.iter().any(|a| a == "--wear") {
+        s.open_settings.insert("wear");
+        if let Some(live) = &mut s.snap.live { live.wear = wear::demo(); }
+    }
     if args.iter().any(|a| a == "--history-detail") { s.timeline.demo_detail(); }
     if args.iter().any(|a| a == "--battery-details") {
         s.open_settings.insert("battery-details");
@@ -944,6 +950,7 @@ fn demo_mixer() -> backend::MixerView {
         volume,
     };
     backend::MixerView {
+        eq: [0; 3],
         available: true,
         enabled: true,
         hide_disconnected: false,

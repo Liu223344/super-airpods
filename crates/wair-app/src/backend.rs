@@ -119,6 +119,7 @@ pub struct MixerItem {
 /// The Mixer page: Windows' endpoints with their picks and volumes, and the page's switches.
 #[derive(Clone, Debug, Default)]
 pub struct MixerView {
+    pub eq: [i32; 3],
     /// The engine runs; without it only the list and the settings work.
     pub available: bool,
     pub enabled: bool,
@@ -154,6 +155,7 @@ pub struct Prefs {
 /// The attached pair's state.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
+    pub wear: crate::wear::Summary,
     pub caps: Capabilities,
     pub listening_mode: Option<ListeningMode>,
     pub mode_hint: Option<ListeningMode>,
@@ -375,6 +377,7 @@ pub struct Core {
     runtime: Mutex<Option<Arc<Runtime>>>,
     media: Mutex<Option<Arc<Media>>>,
     dirty: Mutex<Dirty>,
+    wear: Mutex<crate::wear::Tracker>,
     wake: Condvar,
     case: Mutex<(CasePopup, Option<CaseAdvertisement>)>,
     /// Explicit Connect requests, consumed on attach or cleared on cancel/failure.
@@ -443,6 +446,15 @@ fn profile_dir() -> Option<PathBuf> {
     Some(copy)
 }
 
+fn eq_path() -> Option<PathBuf> {
+    Some(SettingsStore::default_dir()?.join("Super-AirPods/equalizer.json"))
+}
+
+fn load_eq() -> [i32; 3] {
+    eq_path().and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 fn overlay_path() -> Option<PathBuf> {
     Some(SettingsStore::default_dir()?.join("Super-AirPods").join("overlay.json"))
 }
@@ -481,6 +493,7 @@ pub fn start() -> io::Result<String> {
         runtime: Mutex::new(None),
         media: Mutex::new(None),
         dirty: Mutex::default(),
+        wear: Mutex::default(),
         wake: Condvar::new(),
         case: Mutex::default(),
         manual: Mutex::default(),
@@ -499,7 +512,9 @@ pub fn start() -> io::Result<String> {
     });
     CORE.set(core.clone()).map_err(|_| io::Error::other("core started twice"))?;
     // Before the manager starts, so they see its first attach.
-    *lock(&core.media) = Some(Media::start(profile.clone()));
+    let media = Media::start(profile.clone());
+    media.mixer.set_eq(load_eq());
+    *lock(&core.media) = Some(media);
 
     let c = core.clone();
     let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
@@ -730,6 +745,7 @@ impl Core {
     }
 
     fn snapshots(self: Arc<Self>) {
+        let mut wear_deadline = None;
         loop {
             {
                 let mut d = lock(&self.dirty);
@@ -740,7 +756,7 @@ impl Core {
                     if d.dirty {
                         break;
                     }
-                    let next = lock(&self.case).0.next_deadline();
+                    let next = lock(&self.case).0.next_deadline().into_iter().chain(wear_deadline).min();
                     match next {
                         Some(due) => {
                             let wait = due.saturating_duration_since(Instant::now());
@@ -760,7 +776,14 @@ impl Core {
                 d.dirty = false;
                 d.urgent = false;
             }
-            let snap = self.snapshot();
+            let mut snap = self.snapshot();
+            {
+                let mut tracker = lock(&self.wear);
+                if lock(&self.dirty).stopped { return; }
+                let mut empty = crate::wear::Summary::default();
+                let stats = snap.live.as_mut().map(|live| &mut live.wear).unwrap_or(&mut empty);
+                wear_deadline = tracker.update(snap.attached, stats);
+            }
             for s in lock(&self.sinks).iter() {
                 s(&snap);
             }
@@ -936,6 +959,7 @@ impl Core {
     /// Hands-Free is on for that pair, or while it is ticked.
     fn mixer_view(&self) -> MixerView {
         let Some(media) = self.media() else { return MixerView::default() };
+        let eq = media.mixer.eq();
         let devices = media.mixer.devices();
         let store = self.profile.lock();
         let config = &store.settings.mixer;
@@ -958,6 +982,7 @@ impl Core {
             })
             .collect();
         MixerView {
+            eq,
             available: media.mixer.available(),
             enabled: config.enabled,
             hide_disconnected: store.settings.ui.mixer_hide_disconnected,
@@ -1248,6 +1273,15 @@ impl Core {
 
     /// The Mixer page's "Play ticked devices" (also its hotkeys).
     pub fn set_mixer_enabled(&self, on: bool) { self.with_mixer(|m| m.set_enabled(on)); }
+
+    pub fn set_eq(&self, eq: [i32; 3], save: bool) {
+        self.with_mixer(|m| m.set_eq(eq));
+        if save && let Some(path) = eq_path()
+            && let Err(e) = wair_core::settings::write_atomic(&path, &serde_json::to_vec(&eq).unwrap())
+        {
+            log::warn!("equalizer settings: {e}");
+        }
+    }
 
     /// Ticks or unticks an endpoint on the Mixer page.
     pub fn set_mixer_picked(&self, id: &str, on: bool) { self.with_mixer(|m| m.set_picked(id, on)); }
@@ -1661,6 +1695,7 @@ impl Core {
 
     pub fn stop(&self) {
         lock(&self.dirty).stopped = true;
+        lock(&self.wear).update(None, &mut Default::default());
         self.wake.notify_all();
         if let Some(service) = lock(&self.service).take() {
             service.stop();
@@ -1698,6 +1733,7 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: (SpatialMode, H
     let (spatial_mode, head_zero, head_calibrated) = spatial;
     let b = st.battery_source();
     Live {
+        wear: crate::wear::Summary::from_state(st),
         caps: st.capabilities(),
         listening_mode: st.listening_mode(),
         left: b.left_battery(),

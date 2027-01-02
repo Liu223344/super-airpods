@@ -796,6 +796,7 @@ pub enum Slide {
     Duck(u64, i32),
     /// A mixer endpoint's volume.
     Mixer(String, i32),
+    Eq(usize, i32),
     /// The heart-rate overlay's size.
     HeartScale(i32),
 }
@@ -820,6 +821,7 @@ impl Slide {
                     d.volume = *v;
                 }
             }
+            Slide::Eq(i, v) => snap.mixer.eq[*i] = *v,
             Slide::HeartScale(v) => snap.prefs.heart_overlay.scale = *v,
         }
     }
@@ -1289,6 +1291,36 @@ fn mixer_row(d: &MixerItem) -> El {
     cell
 }
 
+fn equalizer(m: &MixerView, p: &Pal) -> El {
+    let mut card = surface(col().key("equalizer").w_full().padding(14.).gap(9.), 12., p)
+        .child(row().w_full().center_y()
+            .child(label(&t("eq.title"), 15., 600., p.ink).grow(1.))
+            .child(row().key("eq-reset").role("button").label(t("eq.reset")).px(10.).h(28.).center_y()
+                .radius(14.).fill(blue().alpha(0.12))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    s.snap.mixer.eq = [0; 3];
+                    command(|c| c.set_eq([0; 3], true));
+                }).child(label(&t("eq.reset"), 13., 600., blue()))));
+    for (i, key) in ["eq.low", "eq.mid", "eq.high"].into_iter().enumerate() {
+        let title = t(key);
+        let value = m.eq[i];
+        let db = if value == 0 { "0 dB".into() } else { format!("{value:+} dB") };
+        let range = Range { min: -12, max: 12, step: 1 };
+        card = card.child(row().w_full().center_y().gap(8.)
+            .child(label(&title, 13., 500., p.ink).w(74.))
+            .child(slider(key, &title, value, range, move |s: &mut State, v, done| {
+                let slide = Slide::Eq(i, v);
+                slide.patch(&mut s.snap);
+                s.slide = (!done).then_some(slide);
+                let eq = s.snap.mixer.eq;
+                command(move |c| c.set_eq(eq, done));
+            }))
+            .child(label(&db, 13., 600., p.ink).w(52.)));
+    }
+    card.child(label(&t("eq.note"), 12., 500., p.label2).w_full().wrap())
+}
+
 /// The Mixer page (`pages/mixer.tsx`): what it does, its on/off, the filters, then the input and
 /// output endpoints. While it is off the picks stay editable but look inactive.
 pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
@@ -1303,6 +1335,7 @@ pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
         s.snap.mixer.enabled = !enabled;
         command(move |c| c.set_mixer_enabled(!enabled));
     })], p));
+    if m.available { out.push(equalizer(m, p)); }
     let (disconnected, disabled) = (!m.hide_disconnected, !m.hide_disabled);
     out.extend(group("mixer-filters", None, vec![
         switch_row("mixer-show-disconnected", &t("mixer.showDisconnected"), None, disconnected, move |s| {

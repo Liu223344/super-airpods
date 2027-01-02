@@ -64,6 +64,7 @@ impl SourceEntry {
 
 #[derive(Default)]
 struct Config {
+    eq: [i32; 3],
     initialized: bool,
     spatial_pose: Option<HeadPose>,
     spatial_status: SpatialStatus,
@@ -99,6 +100,12 @@ pub(crate) struct EngineShared {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl EngineShared {
+    pub fn eq(&self) -> [i32; 3] { lock(&self.config).eq }
+
+    pub fn set_eq(&self, gains: [i32; 3]) {
+        lock(&self.config).eq = gains.map(|v| v.clamp(-12, 12));
+    }
+
     pub fn set_spatial_pose(&self, pose: Option<HeadPose>) {
         let mut config = lock(&self.config);
         let switched = config.spatial_pose.is_some() != pose.is_some();
@@ -508,6 +515,7 @@ impl Drop for SessionWatch {
 }
 
 struct Output {
+    eq: super::eq::Eq,
     spatial: Option<Renderer>,
     spatial_failed: bool,
     client: IAudioClient,
@@ -623,13 +631,13 @@ impl Engine {
 
     fn run(&mut self) {
         loop {
-            let (external, pose, previous_status) = {
+            let (external, pose, previous_status, gains) = {
                 let mut c = lock(&self.shared.config);
                 if !c.initialized || (!c.reconfigure && !self.dirty && !self.active()) {
                     c.running = false;
                     break;
                 }
-                (std::mem::take(&mut c.reconfigure), c.spatial_pose, c.spatial_status)
+                (std::mem::take(&mut c.reconfigure), c.spatial_pose, c.spatial_status, c.eq)
             };
             if external || self.dirty {
                 self.dirty = false;
@@ -651,7 +659,7 @@ impl Engine {
                 self.close_all();
                 continue;
             }
-            self.process(pose);
+            self.process(pose, gains);
             self.watch_changes();
         }
         self.close_all();
@@ -842,6 +850,7 @@ impl Engine {
         // SAFETY: COM call on a live client.
         unsafe { client.Start()? };
         self.output = Some(Output {
+            eq: super::eq::Eq::new(layout.rate, layout.channels),
             client, render, event, format: mix, parsed, layout, rendered: false, spatial: None, spatial_failed: false,
         });
         self.output_hands_free = hands_free;
@@ -920,7 +929,7 @@ impl Engine {
     }
 
     /// After any wake: drains every source, then tops the render buffer up to one period.
-    fn process(&mut self, pose: Option<HeadPose>) {
+    fn process(&mut self, pose: Option<HeadPose>, gains: [i32; 3]) {
         let mut i = 0;
         while i < self.sources.len() {
             let (s, format) = &mut self.sources[i];
@@ -936,14 +945,14 @@ impl Engine {
             self.sources.remove(i);
             self.dirty = true;
         }
-        if self.output.is_some() && self.render(pose).is_err() {
+        if self.output.is_some() && self.render(pose, gains).is_err() {
             self.output_parked = !self.output.as_ref().is_some_and(|o| o.rendered);
             self.close_all();
             self.dirty = true;
         }
     }
 
-    fn render(&mut self, pose: Option<HeadPose>) -> Result<()> {
+    fn render(&mut self, pose: Option<HeadPose>, gains: [i32; 3]) -> Result<()> {
         let Some(output) = &mut self.output else { return Ok(()) };
         // SAFETY: COM calls on a live stream; the buffer is `frames` float frames of the output's
         // channels until released.
@@ -965,6 +974,7 @@ impl Engine {
             {
                 output.spatial_failed = true;
             }
+            output.eq.process(out, gains);
             for x in out.iter_mut() {
                 *x = soft_clip(*x);
             }

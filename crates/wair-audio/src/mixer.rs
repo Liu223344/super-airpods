@@ -15,6 +15,7 @@
 mod book;
 mod endpoints;
 mod engine;
+mod eq;
 mod fifo;
 mod format;
 mod loopback;
@@ -255,6 +256,14 @@ impl Mixer {
         });
         shared.refresh();
         Self { shared }
+    }
+
+    pub fn eq(&self) -> [i32; 3] {
+        self.shared.engine.as_ref().map_or([0; 3], |e| e.eq())
+    }
+
+    pub fn set_eq(&self, gains: [i32; 3]) {
+        if let Some(e) = &self.shared.engine { e.set_eq(gains); }
     }
 
     /// Whether the engine runs (else only the list and the settings work).
