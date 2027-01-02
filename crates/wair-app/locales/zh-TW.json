@@ -227,6 +227,7 @@
     "battery.left": "左",
     "battery.right": "右",
     "battery.caseAge": "{pct}% · {age} 分鐘前",
+    "battery.caseAgeHours": "{pct}% · {age} 小時前",
     "battery.caseHint": "將一隻 AirPod 放入充電盒，保持盒蓋開啟，等候電量更新。",
     "battery.case": "充電盒",
     "battery.max": "電池",

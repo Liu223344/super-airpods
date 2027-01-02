@@ -227,6 +227,7 @@
     "battery.left": "Sinistro",
     "battery.right": "Destro",
     "battery.caseAge": "{pct}% · {age} min fa",
+    "battery.caseAgeHours": "{pct}% · {age} h fa",
     "battery.caseHint": "Metti un AirPod nella custodia e lascia il coperchio aperto finché non compare il livello di carica.",
     "battery.case": "Custodia",
     "battery.max": "Batteria",

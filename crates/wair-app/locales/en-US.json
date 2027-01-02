@@ -227,6 +227,7 @@
     "battery.left": "Left",
     "battery.right": "Right",
     "battery.caseAge": "{pct}% · {age} min ago",
+    "battery.caseAgeHours": "{pct}% · {age} h ago",
     "battery.caseHint": "Place one AirPod in the case and leave the lid open while waiting for a reading.",
     "battery.case": "Case",
     "battery.max": "Battery",

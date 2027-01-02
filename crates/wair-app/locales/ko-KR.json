@@ -227,6 +227,7 @@
     "battery.left": "왼쪽",
     "battery.right": "오른쪽",
     "battery.caseAge": "{pct}% · {age}분 전",
+    "battery.caseAgeHours": "{pct}% · {age}시간 전",
     "battery.caseHint": "AirPod 한 쪽을 케이스에 넣고 덮개를 연 채로 배터리 잔량이 표시될 때까지 기다리세요.",
     "battery.case": "케이스",
     "battery.max": "배터리",

@@ -1006,7 +1006,7 @@ pub(crate) fn battery_row(d: &Device, width: f32, p: &Pal) -> El {
             let (pct, age) = crate::battery_log::previous_case(d.address)?;
             Some(col().gap(6.).items_center()
                 .child(icon(&ui::CASE, 24.).color(p.ink.alpha(0.6)))
-                .child(label(&tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]), 12., 550., p.ink.alpha(0.7))))
+                .child(label(&crate::battery_details::case_age_label(pct, age), 12., 550., p.ink.alpha(0.7))))
         });
     let half = |key: &str| row().key(key.to_string()).w(width / 2.0).gap(16.0).center();
     match case {

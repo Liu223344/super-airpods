@@ -227,6 +227,7 @@
     "battery.left": "左",
     "battery.right": "右",
     "battery.caseAge": "{pct}% · {age} 分前",
+    "battery.caseAgeHours": "{pct}% · {age} 時間前",
     "battery.caseHint": "片方の AirPod をケースに入れ、ふたを開けたまま残量が表示されるまでお待ちください。",
     "battery.case": "ケース",
     "battery.max": "バッテリー",

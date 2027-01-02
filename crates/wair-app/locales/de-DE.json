@@ -227,6 +227,7 @@
     "battery.left": "Links",
     "battery.right": "Rechts",
     "battery.caseAge": "{pct} % · vor {age} Min.",
+    "battery.caseAgeHours": "{pct} % · vor {age} Std.",
     "battery.caseHint": "Legen Sie einen AirPod ins Case und lassen Sie den Deckel offen, bis der Ladestand angezeigt wird.",
     "battery.case": "Case",
     "battery.max": "Batterie",

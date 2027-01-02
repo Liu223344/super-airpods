@@ -227,6 +227,7 @@
     "battery.left": "左",
     "battery.right": "右",
     "battery.caseAge": "{pct}% · {age} 分钟前",
+    "battery.caseAgeHours": "{pct}% · {age} 小时前",
     "battery.caseHint": "将一只耳机放回充电盒，保持开盖，等待电量更新。",
     "battery.case": "充电盒",
     "battery.max": "电池",
