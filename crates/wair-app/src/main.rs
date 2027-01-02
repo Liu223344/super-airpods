@@ -24,6 +24,7 @@
 mod audio;
 mod backend;
 mod battery_details;
+mod wear;
 mod battery_log;
 mod case_popup;
 mod external;
@@ -54,7 +55,7 @@ use i18n::{t, tf};
 use popup::Demo;
 use ui::{blue, label, surface};
 use wair_core::device::{Battery, BatteryStatus, ListeningMode};
-use wair_core::settings::Capabilities;
+use wair_core::settings::{Capabilities, SettingsStore};
 
 const APP_TITLE: &str = concat!("super-airpods ", env!("CARGO_PKG_VERSION"));
 const APP_ID: &str = "org.wair-pods.app";
@@ -88,6 +89,7 @@ enum Page {
     Pair,
     Mixer,
     AudioSources,
+    SpatialDiag,
     MicModes,
     Enhancement,
     Hotkeys,
@@ -107,6 +109,7 @@ impl Page {
             Page::Pair => Some("pair.title"),
             Page::Mixer => Some("mixer.title"),
             Page::AudioSources => Some("sources.title"),
+            Page::SpatialDiag => Some("spatial.diag.title"),
             Page::MicModes => Some("mic.modes"),
             Page::Enhancement => Some("mic.enhancement"),
             Page::Hotkeys => Some("hotkeys.title"),
@@ -116,6 +119,7 @@ impl Page {
     /// Where back goes.
     fn parent(self) -> Page {
         match self {
+            Page::SpatialDiag => Page::Home,
             Page::Language | Page::Mixer | Page::AudioSources | Page::MicModes | Page::Hotkeys | Page::History => Page::Windows,
             _ => Page::Home,
         }
@@ -159,6 +163,7 @@ impl State {
         tx.settle();
         if page == Page::History { self.timeline.reset_chart(); }
         if page == Page::AudioSources { self.transfer_checked = None; command(|c| c.refresh_audio_sources()); }
+        if page == Page::SpatialDiag { command(|c| c.refresh_spatial_diag()); }
         self.uninstall = Default::default();
         if self.takeover == pages::Takeover::Confirm { self.takeover = pages::Takeover::Idle; }
         self.page = page;
@@ -326,7 +331,8 @@ fn batteries(s: &State, d: &Pair, p: &ui::Pal) -> Option<El> {
     let any = [dev.left, dev.right, dev.case, dev.headphone].iter().any(Option::is_some);
     Some(col().w_full().gap(6.0).items_center()
         .children(any.then(|| popup::battery_row(&dev, HOME_ART_W, p).py(4.0)))
-        .child(battery_details::panel(s, live, d.model.single_battery, p)))
+        .child(battery_details::panel(s, live, d.model.single_battery, p))
+        .child(wear::panel(s, &live.wear, p)))
 }
 
 /// The home card's art width (2:1, as on the case card); its batteries sit under its two halves.
@@ -427,7 +433,8 @@ const MODES: [(ListeningMode, &str); 4] = [
 fn available_modes(live: &backend::Live) -> Vec<(ListeningMode, &'static str)> {
     MODES.iter().copied()
         .filter(|(m, _)| match m {
-            ListeningMode::Off => live.caps.has(Capabilities::ALLOW_OFF) && live.allow_off == Some(true),
+            // ALLOW_OFF is a separate opt-in setting, not support for the Off command.
+            ListeningMode::Off => !live.caps.has(Capabilities::ALLOW_OFF) || live.allow_off == Some(true),
             ListeningMode::Adaptive => live.caps.has(Capabilities::ADAPTIVE),
             _ => true,
         })
@@ -435,7 +442,19 @@ fn available_modes(live: &backend::Live) -> Vec<(ListeningMode, &'static str)> {
 }
 
 #[test]
-fn off_requires_an_enabled_allow_off_setting() {
+fn pro_1_has_off_without_an_allow_off_setting() {
+    let mut live = backend::Live {
+        caps: wair_core::models::from_model_number("A2084").unwrap().capabilities,
+        ..Default::default()
+    };
+    for setting in [None, Some(false), Some(true)] {
+        live.allow_off = setting;
+        assert_eq!(available_modes(&live), [MODES[0], MODES[1], MODES[3]]);
+    }
+}
+
+#[test]
+fn off_requires_opt_in_when_the_setting_is_supported() {
     let mut live = backend::Live {
         caps: Capabilities(Capabilities::LISTENING_MODE | Capabilities::ALLOW_OFF | Capabilities::ADAPTIVE),
         ..Default::default()
@@ -541,6 +560,7 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::NoResponse => t("toast.noResponse"),
         Toast::SpatialModeFailed => t("toast.spatialModeFailed"),
         Toast::LowLatencyFailed => t("toast.lowLatencyFailed"),
+        Toast::SpatialModeFailed => t("toast.spatialModeFailed"),
         Toast::MicFailed(code) => coded("toast.micFailed", code),
         Toast::MicModelFailed(code) => coded("toast.micModelFailed", code),
         Toast::MicModeStopped => coded("toast.micModeStopped", Some("M3")),
@@ -593,6 +613,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Legal, ..) => content = content.children(pages::legal(&p)),
         (Page::Mixer, ..) => content = content.children(pages::mixer(&s.snap.mixer, &p)),
         (Page::AudioSources, ..) => content = content.children(pages::audio_sources(&s.snap, &p)),
+        (Page::SpatialDiag, _, live) => content = content.children(pages::spatial_diag(&s.snap, live, &p)),
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
         (Page::Enhancement, ..) => content = content.children(pages::enhancement(&s.snap.mic, &p)),
         (_, Some(d), _) => {
@@ -663,7 +684,7 @@ fn demo_state() -> State {
         }],
         mic: demo_mic(),
         mixer: demo_mixer(),
-        prefs: backend::Prefs { heart_ear: Default::default(), case_popup: true, connect_on_open: false, heart_overlay: Default::default(), language: "system".into(), startup: false, first_run: false, theme: theme_arg(), hotkeys: Default::default() },
+        prefs: backend::Prefs { case_popup: true, language: "system".into(), theme: theme_arg(), ..Default::default() },
         attached: Some(address),
         live: Some(Live {
             caps: model.capabilities,
@@ -712,6 +733,7 @@ fn demo_state() -> State {
         Some("pair") => Page::Pair,
         Some("mixer") => Page::Mixer,
         Some("sources") => Page::AudioSources,
+        Some("spatial-diag") => Page::SpatialDiag,
         Some("micmodes") => Page::MicModes,
         Some("enhancement") => Page::Enhancement,
         Some("hotkeys") => Page::Hotkeys,
@@ -720,6 +742,10 @@ fn demo_state() -> State {
     };
     let mut s = State { page, ..state_from(snap) };
     s.timeline.demo = true;
+    if args.iter().any(|a| a == "--wear") {
+        s.open_settings.insert("wear");
+        if let Some(live) = &mut s.snap.live { live.wear = wear::demo(); }
+    }
     if args.iter().any(|a| a == "--history-detail") { s.timeline.demo_detail(); }
     if args.iter().any(|a| a == "--battery-details") {
         s.open_settings.insert("battery-details");
@@ -916,27 +942,28 @@ fn demo_mic() -> backend::MicView {
 /// unplugged.
 fn demo_mixer() -> backend::MixerView {
     use wair_audio::mixer::MixerState;
-    let item = |id: &str, name: &str, input: bool, state: MixerState, on: bool, volume: i32| backend::MixerItem {
+    let item = |id: &str, label: &str, input: bool, state: MixerState, on: bool, volume: i32| backend::MixerItem {
         id: id.into(),
-        name: name.into(),
+        name: t(label),
         input,
         state,
         on,
         volume,
     };
     backend::MixerView {
+        eq: [0; 3],
         available: true,
         enabled: true,
         hide_disconnected: false,
         hide_disabled: false,
         devices: vec![
-            item("in-usb", "Microphone (USB Audio Device)", true, MixerState::Active, true, 80),
-            item("in-wair", "super-airpods Microphone", true, MixerState::Active, false, 100),
-            item("in-line", "Line In (Realtek Audio)", true, MixerState::Unplugged, false, 100),
-            item("in-mix", "Stereo Mix (Realtek Audio)", true, MixerState::Disabled, false, 100),
-            item("out-usb", "Headphones (USB DAC)", false, MixerState::Active, false, 100),
-            item("out-speakers", "Speakers (Realtek Audio)", false, MixerState::Active, true, 45),
-            item("out-hdmi", "Monitor (HDMI Audio)", false, MixerState::Unplugged, false, 100),
+            item("in-usb", "demo.usbMic", true, MixerState::Active, true, 80),
+            item("in-wair", "demo.appMic", true, MixerState::Active, false, 100),
+            item("in-line", "demo.lineIn", true, MixerState::Unplugged, false, 100),
+            item("in-mix", "demo.stereoMix", true, MixerState::Disabled, false, 100),
+            item("out-usb", "demo.headphones", false, MixerState::Active, false, 100),
+            item("out-speakers", "demo.speakers", false, MixerState::Active, true, 45),
+            item("out-hdmi", "demo.monitor", false, MixerState::Unplugged, false, 100),
         ],
     }
 }
@@ -992,18 +1019,18 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 // ---- tray -------------------------------------------------------------------------------------
 
 const DEMOS: [(&str, &str, Demo); 5] = [
-    ("demo-case", "Popup demo: case opened", Demo::CaseOpen),
-    ("demo-nearby", "Popup demo: AirPods nearby", Demo::Nearby),
-    ("demo-max", "Popup demo: AirPods Max nearby", Demo::NearbyMax),
-    ("demo-several", "Popup demo: several nearby", Demo::Several),
-    ("demo-fail", "Popup demo: connection fails", Demo::Fails),
+    ("demo-case", "demo.caseOpen", Demo::CaseOpen),
+    ("demo-nearby", "demo.nearby", Demo::Nearby),
+    ("demo-max", "demo.nearbyMax", Demo::NearbyMax),
+    ("demo-several", "demo.several", Demo::Several),
+    ("demo-fail", "demo.fails", Demo::Fails),
 ];
 
 fn tray_menu() -> Vec<TrayItem> {
     let mut items = vec![TrayItem::action("open", t("tray.open")), TrayItem::Separator];
     // The popup demos are for looking at the popups without a pair: `--demo` only.
     if std::env::args().any(|a| a == "--demo") {
-        items.extend(DEMOS.iter().map(|(id, title, _)| TrayItem::action(*id, *title)));
+        items.extend(DEMOS.iter().map(|(id, title, _)| TrayItem::action(*id, t(title))));
         items.push(TrayItem::Separator);
     }
     items.extend([
@@ -1033,10 +1060,41 @@ fn idle_glyph() -> tray_glyph::Glyph {
     }
 }
 
+// Rune reports each button release as an activation. Consume a pair only once.
+fn tray_double_click(last: &mut Option<Instant>, now: Instant, interval: Duration) -> bool {
+    if last.take().is_some_and(|first| now.duration_since(first) <= interval) {
+        return true;
+    }
+    *last = Some(now);
+    false
+}
+
+#[test]
+fn tray_double_click_pairs_only_consecutive_clicks_within_the_interval() {
+    let start = Instant::now();
+    let mut last = None;
+    let mut click = |ms| tray_double_click(&mut last, start + Duration::from_millis(ms), Duration::from_millis(500));
+    assert!(!click(0));
+    assert!(!click(501));
+    assert!(click(1001));
+    assert!(!click(1100));
+}
+
 fn create_tray(app: AppHandle<State>) -> Option<Tray> {
     let icon = tray_glyph::icon(idle_glyph());
+    let last_click = Mutex::new(None);
     let tray = Tray::new(TraySpec::new(APP_ID, APP_TITLE, icon).tooltip(APP_TITLE).menu(tray_menu()), move |event| match event {
-        TrayEvent::Activate { .. } => popup::toggle(),
+        TrayEvent::Activate { .. } => {
+            let double = tray_double_click(&mut last_click.lock().unwrap_or_else(|e| e.into_inner()),
+                                           Instant::now(), wair_win::pointer::double_click_time());
+            if double {
+                popup::close_panel();
+                app.open();
+            } else {
+                popup::toggle();
+            }
+        }
+        TrayEvent::MenuOpened => *last_click.lock().unwrap_or_else(|e| e.into_inner()) = None,
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => app.open(),
             "startup" => {
@@ -1142,8 +1200,15 @@ fn show_demo(demo: Demo) {
 /// Starts the core and feeds its snapshots and failures to the windows.
 /// `--lang <code>` picks the interface language over the settings' one.
 fn lang_arg() -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1).cloned())
+    let mut args = std::env::args().skip(1);
+    args.find(|arg| arg == "--lang")?;
+    let choice = args.next()?;
+    let choice = choice.trim();
+    (!choice.is_empty() && !choice.starts_with('-')).then(|| choice.to_owned())
+}
+
+fn startup_language() -> String {
+    lang_arg().or_else(SettingsStore::preferred_language).unwrap_or_else(|| "system".into())
 }
 
 /// `--theme light|dark|auto` for the demo.
@@ -1189,8 +1254,17 @@ fn start_backend(main: AppHandle<State>) {
 fn main() {
     wair_win::console::attach_parent();
     logging::init();
+    if std::env::args().any(|arg| arg == "--setup-language") {
+        if SettingsStore::preferred_language().is_none()
+            && let Some(language) = lang_arg()
+            && let Err(error) = SettingsStore::save_language(&language)
+        {
+            log::warn!("setup language: {error}");
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--backup-before-uninstall") {
-        i18n::init("system");
+        i18n::init(&startup_language());
         std::process::exit(if history::backup_before_uninstall() { 0 } else { 1 });
     }
     // Title bar, taskbar and Alt+Tab icon of every window opened from here on.
@@ -1232,7 +1306,7 @@ fn main() {
                     }
                 };
                 if !startup && !headless {
-                    i18n::init("system");
+                    i18n::init(&startup_language());
                     wair_win::instance::notice(&t(key));
                 }
                 return;
@@ -1245,6 +1319,9 @@ fn main() {
             Ok(false) => {}
             Err(e) => log::warn!("startup: the C# app's Run value not moved: {e}"),
         }
+    }
+    if !live {
+        i18n::init(&startup_language());
     }
     let make: fn() -> State = if demo { demo_state } else { state };
     let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new(APP_TITLE, (400.0, 880.0), make, view) };
@@ -1335,8 +1412,6 @@ fn main() {
     // Headless snapshots and scenes run without the core, unless asked for with --live.
     if live {
         start_backend(handle.clone());
-    } else {
-        i18n::init(&lang_arg().unwrap_or_else(|| "system".into()));
     }
     // A windowless startup must not depend on the first window's ready callback.
     if !headless && !demo {

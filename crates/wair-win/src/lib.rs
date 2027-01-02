@@ -6,6 +6,7 @@
 //! - [`ble`]: the passive BLE scan for nearby pairs' proximity adverts.
 //! - [`console`]: the console of the terminal the app was started from, for its log lines.
 //! - [`bluetooth`]: paired devices without paging, their Hands-Free service, device lists and install dates.
+//! - [`default_input`]: Windows' default recording device following the attached pair's virtual mic.
 //! - [`default_output`]: changes of Windows' default sound output.
 //! - [`dpapi`]: encrypting `keys.bin` for the current user, as the C# app does.
 //! - [`pipe`]: the client end of the service's named pipes (`WPods.Aap`, `WPods.Mic`,
@@ -31,6 +32,7 @@ pub mod bluetooth;
 pub mod console;
 pub mod instance;
 mod com;
+pub mod default_input;
 pub mod default_output;
 pub mod dpapi;
 pub mod heart_window;
@@ -45,6 +47,7 @@ pub mod runtime;
 pub mod service_status;
 pub mod sound;
 pub mod spatial_pose;
+pub mod spatial_diag;
 pub mod startup;
 pub mod uninstall;
 pub mod heart_files;

@@ -446,6 +446,15 @@ pub fn toggle() {
     h.update(move |s, tx| tray_click(s, tx, click));
 }
 
+/// The first click of a double-click may already have closed a card or the panel.
+pub fn close_panel() {
+    if let Some(h) = HANDLE.get() {
+        h.update(|s, tx| {
+            if s.quick { dismiss(s, tx); }
+        });
+    }
+}
+
 /// A live card is on screen or still arriving. One that is leaving has already given up
 /// what it showed, so it does not count.
 fn live_card_up(s: &PopupState) -> bool { s.live && !s.shown.is_empty() && s.motion.opening }
@@ -997,7 +1006,7 @@ pub(crate) fn battery_row(d: &Device, width: f32, p: &Pal) -> El {
             let (pct, age) = crate::battery_log::previous_case(d.address)?;
             Some(col().gap(6.).items_center()
                 .child(icon(&ui::CASE, 24.).color(p.ink.alpha(0.6)))
-                .child(label(&tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]), 12., 550., p.ink.alpha(0.7))))
+                .child(label(&crate::battery_details::case_age_label(pct, age), 12., 550., p.ink.alpha(0.7))))
         });
     let half = |key: &str| row().key(key.to_string()).w(width / 2.0).gap(16.0).center();
     match case {

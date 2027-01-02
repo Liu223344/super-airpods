@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, PROPERTYKEY, WAIT_FAIL
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AudioSessionDisconnectReason, AudioSessionState,
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
     IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2,
     IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, IMMNotificationClient,
     IMMNotificationClient_Impl, eCapture, eRender,
@@ -42,6 +42,10 @@ pub(crate) enum EngineEvent<'a> {
     /// Re-list the endpoints.
     DevicesChanged,
     SpatialChanged,
+    /// Windows selected another default capture endpoint for one speech role.
+    DefaultInputChanged { role: ERole, endpoint: Option<&'a str> },
+    /// Forward both transitions before scheduling the coalesced device-list refresh.
+    EndpointState { endpoint: &'a str, active: bool },
     /// A source no longer exists in Windows and was dropped.
     SourceGone(&'a str),
 }
@@ -60,6 +64,7 @@ impl SourceEntry {
 
 #[derive(Default)]
 struct Config {
+    eq: [i32; 3],
     initialized: bool,
     spatial_pose: Option<HeadPose>,
     spatial_status: SpatialStatus,
@@ -95,6 +100,12 @@ pub(crate) struct EngineShared {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl EngineShared {
+    pub fn eq(&self) -> [i32; 3] { lock(&self.config).eq }
+
+    pub fn set_eq(&self, gains: [i32; 3]) {
+        lock(&self.config).eq = gains.map(|v| v.clamp(-12, 12));
+    }
+
     pub fn set_spatial_pose(&self, pose: Option<HeadPose>) {
         let mut config = lock(&self.config);
         let switched = config.spatial_pose.is_some() != pose.is_some();
@@ -240,7 +251,15 @@ impl Client {
 }
 
 impl IMMNotificationClient_Impl for Client_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> Result<()> {
+        // SAFETY: Windows keeps the NUL-terminated ID alive during the callback.
+        if !id.is_null()
+            && let Ok(id) = unsafe { id.to_string() }
+            && !id.is_empty()
+            && let Some(s) = self.0.upgrade()
+        {
+            s.notify(EngineEvent::EndpointState { endpoint: &id, active: state == DEVICE_STATE_ACTIVE });
+        }
         self.changed();
         Ok(())
     }
@@ -254,6 +273,9 @@ impl IMMNotificationClient_Impl for Client_Impl {
         let Some(s) = self.0.upgrade() else { return Ok(()) };
         // SAFETY: a NUL-terminated string valid during the call.
         let id = unsafe { id.to_string() }.unwrap_or_default();
+        if !id.is_empty() {
+            s.notify(EngineEvent::EndpointState { endpoint: &id, active: false });
+        }
         let removed = {
             let mut c = lock(&s.config);
             let i = c.sources.iter().position(|e| e.id == id);
@@ -270,7 +292,20 @@ impl IMMNotificationClient_Impl for Client_Impl {
         Ok(())
     }
 
-    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, new_default: &PCWSTR) -> Result<()> {
+        if flow == eCapture
+            && let Some(s) = self.0.upgrade()
+        {
+            let endpoint = if new_default.0.is_null() {
+                None
+            } else {
+                // SAFETY: Windows supplies a NUL-terminated endpoint ID for this callback.
+                unsafe { new_default.to_string() }.ok().filter(|id| !id.is_empty())
+            };
+            s.notify(EngineEvent::DefaultInputChanged { role, endpoint: endpoint.as_deref() });
+        }
+        Ok(())
+    }
 
     fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
         if key.fmtid == PKEY_Device_FriendlyName.fmtid
@@ -480,6 +515,7 @@ impl Drop for SessionWatch {
 }
 
 struct Output {
+    eq: super::eq::Eq,
     spatial: Option<Renderer>,
     spatial_failed: bool,
     client: IAudioClient,
@@ -595,13 +631,13 @@ impl Engine {
 
     fn run(&mut self) {
         loop {
-            let (external, pose, previous_status) = {
+            let (external, pose, previous_status, gains) = {
                 let mut c = lock(&self.shared.config);
                 if !c.initialized || (!c.reconfigure && !self.dirty && !self.active()) {
                     c.running = false;
                     break;
                 }
-                (std::mem::take(&mut c.reconfigure), c.spatial_pose, c.spatial_status)
+                (std::mem::take(&mut c.reconfigure), c.spatial_pose, c.spatial_status, c.eq)
             };
             if external || self.dirty {
                 self.dirty = false;
@@ -623,7 +659,7 @@ impl Engine {
                 self.close_all();
                 continue;
             }
-            self.process(pose);
+            self.process(pose, gains);
             self.watch_changes();
         }
         self.close_all();
@@ -814,6 +850,7 @@ impl Engine {
         // SAFETY: COM call on a live client.
         unsafe { client.Start()? };
         self.output = Some(Output {
+            eq: super::eq::Eq::new(layout.rate, layout.channels),
             client, render, event, format: mix, parsed, layout, rendered: false, spatial: None, spatial_failed: false,
         });
         self.output_hands_free = hands_free;
@@ -892,7 +929,7 @@ impl Engine {
     }
 
     /// After any wake: drains every source, then tops the render buffer up to one period.
-    fn process(&mut self, pose: Option<HeadPose>) {
+    fn process(&mut self, pose: Option<HeadPose>, gains: [i32; 3]) {
         let mut i = 0;
         while i < self.sources.len() {
             let (s, format) = &mut self.sources[i];
@@ -908,14 +945,14 @@ impl Engine {
             self.sources.remove(i);
             self.dirty = true;
         }
-        if self.output.is_some() && self.render(pose).is_err() {
+        if self.output.is_some() && self.render(pose, gains).is_err() {
             self.output_parked = !self.output.as_ref().is_some_and(|o| o.rendered);
             self.close_all();
             self.dirty = true;
         }
     }
 
-    fn render(&mut self, pose: Option<HeadPose>) -> Result<()> {
+    fn render(&mut self, pose: Option<HeadPose>, gains: [i32; 3]) -> Result<()> {
         let Some(output) = &mut self.output else { return Ok(()) };
         // SAFETY: COM calls on a live stream; the buffer is `frames` float frames of the output's
         // channels until released.
@@ -937,6 +974,7 @@ impl Engine {
             {
                 output.spatial_failed = true;
             }
+            output.eq.process(out, gains);
             for x in out.iter_mut() {
                 *x = soft_clip(*x);
             }

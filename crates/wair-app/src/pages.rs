@@ -20,6 +20,8 @@ use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK
 
 mod audio_sources_page;
 pub use audio_sources_page::audio_sources;
+mod spatial_diag_page;
+pub use spatial_diag_page::spatial_diag;
 mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
@@ -519,7 +521,24 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
                 .gap(6.0)
                 .child(text(status_line).font(TextStyle::new(12.5, 560.0)).color(ui::ink().alpha(0.86)).wrap())
                 .child(text(t("spatial.followNote")).font(TextStyle::new(11.5, 500.0)).color(p.label2).wrap())
-                .child(row().gap(8.0).center_y().child(cal_btn));
+                .child(
+                    row().gap(8.0).center_y()
+                        .child(cal_btn)
+                        .child(
+                            row()
+                                .key("spatial-open-diag")
+                                .h(30.0)
+                                .px(10.0)
+                                .center()
+                                .radius(15.0)
+                                .continuous_corners()
+                                .fill(ui::ink().alpha(0.08))
+                                .role("button")
+                                .label(t("spatial.diag.open"))
+                                .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::SpatialDiag, tx))
+                                .child(label(&t("spatial.diag.open"), 12.5, 600.0, p.label2).max_lines(1)),
+                        ),
+                );
 
             block = block.child(row().w_full().gap(12.0).center_y().child(pad).child(info));
         }
@@ -780,6 +799,7 @@ pub enum Slide {
     Duck(u64, i32),
     /// A mixer endpoint's volume.
     Mixer(String, i32),
+    Eq(usize, i32),
     /// The heart-rate overlay's size.
     HeartScale(i32),
 }
@@ -804,6 +824,7 @@ impl Slide {
                     d.volume = *v;
                 }
             }
+            Slide::Eq(i, v) => snap.mixer.eq[*i] = *v,
             Slide::HeartScale(v) => snap.prefs.heart_overlay.scale = *v,
         }
     }
@@ -932,6 +953,11 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
         audio.extend(rows);
     }
     if !limited {
+        let auto_switch = prefs.auto_switch_input;
+        audio.push(switch_row("auto-switch-input", &t("windows.autoSwitchInput"), Some(&t("windows.autoSwitchInputDesc")), auto_switch, move |s| {
+            s.snap.prefs.auto_switch_input = !auto_switch;
+            command(move |c| c.set_auto_switch_input(!auto_switch));
+        }));
         audio.push(nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes));
     }
     audio.push(nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer));
@@ -1268,6 +1294,36 @@ fn mixer_row(d: &MixerItem) -> El {
     cell
 }
 
+fn equalizer(m: &MixerView, p: &Pal) -> El {
+    let mut card = surface(col().key("equalizer").w_full().padding(14.).gap(9.), 12., p)
+        .child(row().w_full().center_y()
+            .child(label(&t("eq.title"), 15., 600., p.ink).grow(1.))
+            .child(row().key("eq-reset").role("button").label(t("eq.reset")).px(10.).h(28.).center_y()
+                .radius(14.).fill(blue().alpha(0.12))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    s.snap.mixer.eq = [0; 3];
+                    command(|c| c.set_eq([0; 3], true));
+                }).child(label(&t("eq.reset"), 13., 600., blue()))));
+    for (i, key) in ["eq.low", "eq.mid", "eq.high"].into_iter().enumerate() {
+        let title = t(key);
+        let value = m.eq[i];
+        let db = if value == 0 { "0 dB".into() } else { format!("{value:+} dB") };
+        let range = Range { min: -12, max: 12, step: 1 };
+        card = card.child(row().w_full().center_y().gap(8.)
+            .child(label(&title, 13., 500., p.ink).w(74.))
+            .child(slider(key, &title, value, range, move |s: &mut State, v, done| {
+                let slide = Slide::Eq(i, v);
+                slide.patch(&mut s.snap);
+                s.slide = (!done).then_some(slide);
+                let eq = s.snap.mixer.eq;
+                command(move |c| c.set_eq(eq, done));
+            }))
+            .child(label(&db, 13., 600., p.ink).w(52.)));
+    }
+    card.child(label(&t("eq.note"), 12., 500., p.label2).w_full().wrap())
+}
+
 /// The Mixer page (`pages/mixer.tsx`): what it does, its on/off, the filters, then the input and
 /// output endpoints. While it is off the picks stay editable but look inactive.
 pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
@@ -1282,6 +1338,7 @@ pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
         s.snap.mixer.enabled = !enabled;
         command(move |c| c.set_mixer_enabled(!enabled));
     })], p));
+    if m.available { out.push(equalizer(m, p)); }
     let (disconnected, disabled) = (!m.hide_disconnected, !m.hide_disabled);
     out.extend(group("mixer-filters", None, vec![
         switch_row("mixer-show-disconnected", &t("mixer.showDisconnected"), None, disconnected, move |s| {

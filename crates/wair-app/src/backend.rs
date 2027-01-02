@@ -119,6 +119,7 @@ pub struct MixerItem {
 /// The Mixer page: Windows' endpoints with their picks and volumes, and the page's switches.
 #[derive(Clone, Debug, Default)]
 pub struct MixerView {
+    pub eq: [i32; 3],
     /// The engine runs; without it only the list and the settings work.
     pub available: bool,
     pub enabled: bool,
@@ -136,6 +137,7 @@ pub struct Prefs {
     pub case_popup: bool,
     /// Connect a pair whose case opens nearby.
     pub connect_on_open: bool,
+    pub auto_switch_input: bool,
     /// The heart-rate overlay (defaults while the file has none).
     pub heart_overlay: wair_core::settings::HeartOverlay,
     /// "system" or a locale code.
@@ -153,6 +155,7 @@ pub struct Prefs {
 /// The attached pair's state.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
+    pub wear: crate::wear::Summary,
     pub caps: Capabilities,
     pub listening_mode: Option<ListeningMode>,
     pub mode_hint: Option<ListeningMode>,
@@ -247,6 +250,7 @@ pub struct Snapshot {
     pub prefs: Prefs,
     pub mixer: MixerView,
     pub audio_sources: AudioSourcesView,
+    pub spatial_diag: wair_win::spatial_diag::SpatialDiagnostics,
     pub mic: MicView,
     pub service: ServiceView,
 }
@@ -374,6 +378,7 @@ pub struct Core {
     runtime: Mutex<Option<Arc<Runtime>>>,
     media: Mutex<Option<Arc<Media>>>,
     dirty: Mutex<Dirty>,
+    wear: Mutex<crate::wear::Tracker>,
     wake: Condvar,
     case: Mutex<(CasePopup, Option<CaseAdvertisement>)>,
     /// Explicit Connect requests, consumed on attach or cleared on cancel/failure.
@@ -381,6 +386,7 @@ pub struct Core {
     playback: Mutex<playback::Check>,
     audio_sources: Mutex<AudioSourcesView>,
     spatial: Mutex<(SpatialMode, HeadPose, bool)>,
+    spatial_diag: Mutex<(Option<u64>, wair_win::spatial_diag::SpatialDiagnostics)>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -441,6 +447,15 @@ fn profile_dir() -> Option<PathBuf> {
     Some(copy)
 }
 
+fn eq_path() -> Option<PathBuf> {
+    Some(SettingsStore::default_dir()?.join("Super-AirPods/equalizer.json"))
+}
+
+fn load_eq() -> [i32; 3] {
+    eq_path().and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 fn overlay_path() -> Option<PathBuf> {
     Some(SettingsStore::default_dir()?.join("Super-AirPods").join("overlay.json"))
 }
@@ -451,13 +466,20 @@ pub fn start() -> io::Result<String> {
     let dir = profile_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
     log::info!("profile: {}", dir.display());
     let mut store = SettingsStore::open(&dir, None, |b| wair_win::dpapi::unprotect(b).ok());
+    if let Some(language) = SettingsStore::preferred_language() {
+        store.settings.ui.language = language;
+    }
     // Keep these preferences when the old app's profile is copied at startup.
     if let Some(path) = overlay_path()
         && let Ok(text) = std::fs::read_to_string(path)
         && let Ok((settings, _)) = wair_core::settings::Settings::from_json(&text)
-        && let Some(cfg) = settings.heart_overlay
     {
-        store.settings.heart_overlay = Some(cfg);
+        if let Some(cfg) = settings.heart_overlay {
+            store.settings.heart_overlay = Some(cfg);
+        }
+        if let Some(on) = settings.ui.auto_switch_input {
+            store.settings.ui.auto_switch_input = Some(on);
+        }
     }
     crate::history::start();
     crate::battery_log::start();
@@ -472,12 +494,14 @@ pub fn start() -> io::Result<String> {
         runtime: Mutex::new(None),
         media: Mutex::new(None),
         dirty: Mutex::default(),
+        wear: Mutex::default(),
         wake: Condvar::new(),
         case: Mutex::default(),
         manual: Mutex::default(),
         playback: Mutex::default(),
         audio_sources: Mutex::default(),
         spatial: Mutex::new((SpatialMode::Off, HeadPose::default(), false)),
+        spatial_diag: Mutex::default(),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -489,7 +513,9 @@ pub fn start() -> io::Result<String> {
     });
     CORE.set(core.clone()).map_err(|_| io::Error::other("core started twice"))?;
     // Before the manager starts, so they see its first attach.
-    *lock(&core.media) = Some(Media::start(profile.clone()));
+    let media = Media::start(profile.clone());
+    media.mixer.set_eq(load_eq());
+    *lock(&core.media) = Some(media);
 
     let c = core.clone();
     let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
@@ -720,6 +746,7 @@ impl Core {
     }
 
     fn snapshots(self: Arc<Self>) {
+        let mut wear_deadline = None;
         loop {
             {
                 let mut d = lock(&self.dirty);
@@ -730,7 +757,7 @@ impl Core {
                     if d.dirty {
                         break;
                     }
-                    let next = lock(&self.case).0.next_deadline();
+                    let next = lock(&self.case).0.next_deadline().into_iter().chain(wear_deadline).min();
                     match next {
                         Some(due) => {
                             let wait = due.saturating_duration_since(Instant::now());
@@ -750,7 +777,14 @@ impl Core {
                 d.dirty = false;
                 d.urgent = false;
             }
-            let snap = self.snapshot();
+            let mut snap = self.snapshot();
+            {
+                let mut tracker = lock(&self.wear);
+                if lock(&self.dirty).stopped { return; }
+                let mut empty = crate::wear::Summary::default();
+                let stats = snap.live.as_mut().map(|live| &mut live.wear).unwrap_or(&mut empty);
+                wear_deadline = tracker.update(snap.attached, stats);
+            }
             for s in lock(&self.sinks).iter() {
                 s(&snap);
             }
@@ -834,7 +868,8 @@ impl Core {
         } else {
             session.filter(|s| attached == Some(s.address())).map(|s| {
                 let advert = self.exact(s.address(), Instant::now());
-                let mut live = live_from_state(&s.state(), &self.spatial, advert);
+                let spatial = *lock(&self.spatial);
+                let mut live = live_from_state(&s.state(), spatial, advert);
                 live.tracking_starting = s.tracking_starting();
                 if live.spatial_mode != SpatialMode::Off {
                     live.spatial_status = match self.media() {
@@ -854,6 +889,7 @@ impl Core {
                 heart_ear: ui.heart_ear,
                 case_popup: ui.show_case_popup != Some(false),
                 connect_on_open: ui.connect_on_case_open == Some(true),
+                auto_switch_input: ui.auto_switch_input == Some(true),
                 heart_overlay: store.settings.heart_overlay.clone().unwrap_or_default(),
                 language: ui.language.clone(),
                 startup: wair_win::startup::is_enabled(),
@@ -902,7 +938,13 @@ impl Core {
         let playback = lock(&self.playback).for_pair(attached);
         let mut audio_sources = lock(&self.audio_sources).clone();
         audio_sources.airplay = audio_sources::airplay_state();
-        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
+        let (diagnosed_pair, mut spatial_diag) = lock(&self.spatial_diag).clone();
+        if diagnosed_pair != attached {
+            spatial_diag.default_is_airpods = None;
+            spatial_diag.stereo_active = None;
+            spatial_diag.render_format = Default::default();
+        }
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, spatial_diag, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -923,6 +965,7 @@ impl Core {
     /// Hands-Free is on for that pair, or while it is ticked.
     fn mixer_view(&self) -> MixerView {
         let Some(media) = self.media() else { return MixerView::default() };
+        let eq = media.mixer.eq();
         let devices = media.mixer.devices();
         let store = self.profile.lock();
         let config = &store.settings.mixer;
@@ -945,6 +988,7 @@ impl Core {
             })
             .collect();
         MixerView {
+            eq,
             available: media.mixer.available(),
             enabled: config.enabled,
             hide_disconnected: store.settings.ui.mixer_hide_disconnected,
@@ -1236,6 +1280,15 @@ impl Core {
     /// The Mixer page's "Play ticked devices" (also its hotkeys).
     pub fn set_mixer_enabled(&self, on: bool) { self.with_mixer(|m| m.set_enabled(on)); }
 
+    pub fn set_eq(&self, eq: [i32; 3], save: bool) {
+        self.with_mixer(|m| m.set_eq(eq));
+        if save && let Some(path) = eq_path()
+            && let Err(e) = wair_core::settings::write_atomic(&path, &serde_json::to_vec(&eq).unwrap())
+        {
+            log::warn!("equalizer settings: {e}");
+        }
+    }
+
     /// Ticks or unticks an endpoint on the Mixer page.
     pub fn set_mixer_picked(&self, id: &str, on: bool) { self.with_mixer(|m| m.set_picked(id, on)); }
 
@@ -1295,17 +1348,30 @@ impl Core {
         });
     }
 
+    pub fn set_auto_switch_input(&self, on: bool) {
+        self.save_ui("automatic input switching", |ui| ui.auto_switch_input.replace(on) != Some(on));
+        self.save_local_preferences();
+        if let Some(media) = self.media() {
+            media.inputs_changed();
+        }
+    }
+
+    /// These preferences must survive the legacy profile copy on startup.
+    fn save_local_preferences(&self) {
+        let Some(path) = overlay_path() else { return };
+        let store = self.profile.lock();
+        let mut settings = wair_core::settings::Settings { heart_overlay: store.settings.heart_overlay.clone(), ..Default::default() };
+        settings.ui.auto_switch_input = store.settings.ui.auto_switch_input;
+        if let Err(e) = wair_core::settings::write_atomic(&path, settings.to_json().as_bytes()) {
+            log::warn!("local preferences not saved: {e}");
+        }
+    }
+
     /// Changes the heart-rate overlay's settings (created on first change).
     pub fn set_heart_overlay(&self, f: impl FnOnce(&mut wair_core::settings::HeartOverlay)) {
         let mut cfg = self.profile.lock().settings.heart_overlay.clone().unwrap_or_default();
         f(&mut cfg);
         let cfg = cfg.normalized();
-        if let Some(path) = overlay_path() {
-            let settings = wair_core::settings::Settings { heart_overlay: Some(cfg.clone()), ..Default::default() };
-            if let Err(e) = wair_core::settings::write_atomic(&path, settings.to_json().as_bytes()) {
-                log::warn!("persistent heart overlay settings: {e}");
-            }
-        }
         if let Err(e) = self.profile.update(|store| {
             let changed = store.settings.heart_overlay.as_ref() != Some(&cfg);
             store.settings.heart_overlay = Some(cfg);
@@ -1313,6 +1379,7 @@ impl Core {
         }) {
             log::warn!("heart overlay not saved: {e}");
         }
+        self.save_local_preferences();
         self.mark();
     }
 
@@ -1372,6 +1439,9 @@ impl Core {
 
     /// "system" or a locale code.
     pub fn set_language(&self, code: &str) {
+        if let Err(error) = SettingsStore::save_language(code) {
+            log::warn!("persistent language setting: {error}");
+        }
         self.save_ui("language", |ui| {
             let changed = ui.language != code;
             ui.language = code.to_string();
@@ -1610,10 +1680,14 @@ impl Core {
     }
 
     pub fn calibrate_head_pose(&self) {
-        let Some(session) = self.session() else { return };
+        let Some(rt) = self.runtime() else { return };
+        let Some(session) = rt.manager.session() else { return };
         let pose = { session.state().head_pose };
         let Some(pose) = pose else { return };
         let mut sp = lock(&self.spatial);
+        if sp.0 != SpatialMode::HeadTracked || !rt.manager.session().is_some_and(|current| Arc::ptr_eq(&current, &session)) {
+            return;
+        }
         sp.1 = pose;
         sp.2 = true;
         drop(sp);
@@ -1623,8 +1697,19 @@ impl Core {
         self.mark();
     }
 
+    pub fn refresh_spatial_diag(self: &Arc<Self>) {
+        let addr = self.session().map(|s| s.address());
+        let core = self.clone();
+        let _ = thread::Builder::new().name("spatial-diag".into()).spawn(move || {
+            let diag = wair_win::spatial_diag::inspect(addr);
+            *lock(&core.spatial_diag) = (addr, diag);
+            core.mark();
+        });
+    }
+
     pub fn stop(&self) {
         lock(&self.dirty).stopped = true;
+        lock(&self.wear).update(None, &mut Default::default());
         self.wake.notify_all();
         if let Some(service) = lock(&self.service).take() {
             service.stop();
@@ -1658,10 +1743,11 @@ fn change_spatial_mode(current: &mut SpatialMode, requested: SpatialMode, write:
     true
 }
 
-fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(SpatialMode, HeadPose, bool)>, advert: Option<PodBatteries>) -> Live {
-    let (spatial_mode, head_zero, head_calibrated) = *lock(spatial);
+fn live_from_state(st: &wair_core::device::DeviceState, spatial: (SpatialMode, HeadPose, bool), advert: Option<PodBatteries>) -> Live {
+    let (spatial_mode, head_zero, head_calibrated) = spatial;
     let b = st.battery_source();
     Live {
+        wear: crate::wear::Summary::from_state(st),
         caps: st.capabilities(),
         listening_mode: st.listening_mode(),
         left: b.left_battery(),
@@ -1727,23 +1813,22 @@ mod tests {
 
     #[test]
     fn failed_tracking_stop_keeps_tracking_and_allows_retry() {
-        for target in [SpatialMode::Off, SpatialMode::Fixed] {
+        for requested in [SpatialMode::Off, SpatialMode::Fixed] {
             let mut mode = SpatialMode::HeadTracked;
-            assert!(!change_spatial_mode(&mut mode, target, |on| {
+            assert!(!change_spatial_mode(&mut mode, requested, |on| {
                 assert!(!on);
                 false
             }));
             assert_eq!(mode, SpatialMode::HeadTracked);
-            assert!(change_spatial_mode(&mut mode, target, |on| !on));
-            assert_eq!(mode, target);
+            assert!(change_spatial_mode(&mut mode, requested, |on| !on));
+            assert_eq!(mode, requested);
         }
     }
 
     #[test]
-    fn live_snapshot_does_not_deadlock_with_default_spatial_state() {
+    fn live_snapshot_starts_with_spatial_audio_off() {
         let st = DeviceState::new(Capabilities::default(), Capabilities::default(), Default::default());
-        let spatial = Mutex::new((SpatialMode::Off, HeadPose::default(), false));
-        let live = live_from_state(&st, &spatial, None);
+        let live = live_from_state(&st, Default::default(), None);
         assert_eq!(live.spatial_mode, SpatialMode::Off);
         assert_eq!(live.head_pose, None);
         assert!(!live.head_calibrated);

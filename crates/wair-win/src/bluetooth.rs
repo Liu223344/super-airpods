@@ -21,6 +21,7 @@ use windows_sys::Win32::Devices::Properties::{
 };
 use windows_sys::Win32::Foundation::{CloseHandle, DEVPROPKEY, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::core::GUID;
 
 use crate::wide;
@@ -113,6 +114,22 @@ pub fn find_paired(address: u64) -> Option<PairedDevice> {
     // SAFETY: the find handle is open.
     unsafe { BluetoothFindRadioClose(find) };
     found
+}
+
+/// bthioctl.h: BTH_CTL(3) takes a BTH_ADDR and leaves the pairing intact.
+pub(crate) fn disconnect_device(address: u64) -> io::Result<()> {
+    const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x0041_000C;
+    let device = find_paired(address).filter(PairedDevice::connected)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no connected Bluetooth radio for the pair"))?;
+    let mut returned = 0;
+    // SAFETY: the radio, 64-bit address and byte count live through this synchronous request.
+    let ok = unsafe {
+        DeviceIoControl(
+            device.radio.0, IOCTL_BTH_DISCONNECT_DEVICE, ptr::from_ref(&address).cast(), size_of::<u64>() as u32,
+            ptr::null_mut(), 0, &mut returned, ptr::null_mut(),
+        )
+    };
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Whether the device is connected through the radio at `radio_path`.
@@ -308,15 +325,18 @@ pub fn install_date(address: u64) -> Option<u64> {
 /// The container ID of the pair's present `BTHENUM\DEV_<address>` devnode, shared by its audio
 /// endpoints. Non-present entries from earlier pairings carry the same address and are skipped.
 pub fn container_id(address: u64) -> Option<GUID> {
-    device_ids(&entry_prefix(address), true).iter().find_map(|id| {
-        let node = locate(id, false)?;
-        let mut value = GUID::from_u128(0);
-        let mut kind = 0u32;
-        let mut size = size_of::<GUID>() as u32;
-        // SAFETY: the buffer is one GUID and `size` says so.
-        let r = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &mut kind, (&raw mut value).cast(), &mut size, 0) };
-        (r == CR_SUCCESS && kind == DEVPROP_TYPE_GUID).then_some(value)
-    })
+    device_ids(&entry_prefix(address), true).iter().find_map(|id| device_container_id(id))
+}
+
+/// A present device's container, shared by its interfaces and audio endpoints.
+pub(crate) fn device_container_id(instance: &str) -> Option<GUID> {
+    let node = locate(instance, false)?;
+    let mut value = GUID::from_u128(0);
+    let mut kind = 0u32;
+    let mut size = size_of::<GUID>() as u32;
+    // SAFETY: the buffer is one GUID and `size` says so.
+    let r = unsafe { CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &mut kind, (&raw mut value).cast(), &mut size, 0) };
+    (r == CR_SUCCESS && kind == DEVPROP_TYPE_GUID).then_some(value)
 }
 
 /// A container ID as the `windows` crate types it (`wair_audio::mixer::PairSource` takes this one).

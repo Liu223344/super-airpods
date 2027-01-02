@@ -79,6 +79,24 @@ fn the_heart_overlay_round_trips_and_clamps() {
 }
 
 #[test]
+fn automatic_input_switching_requires_opt_in() {
+    let tmp = TempDir::new("auto-switch-input");
+    let path = tmp.0.join("overlay.json");
+    let (mut settings, _) = parse(FIXTURE);
+    assert_eq!(settings.ui.auto_switch_input, None);
+    for on in [true, false] {
+        settings.ui.auto_switch_input = Some(on);
+        write_atomic(&path, settings.to_json().as_bytes()).unwrap();
+        let (saved, warnings) = parse(&fs::read_to_string(&path).unwrap());
+        assert!(warnings.is_empty());
+        assert_eq!(saved.ui.auto_switch_input, Some(on));
+    }
+    let (invalid, warnings) = parse(r#"{"ui":{"autoSwitchInput":"true"}}"#);
+    assert_eq!(invalid.ui.auto_switch_input, None);
+    assert!(warnings.iter().any(|w| w.contains("autoSwitchInput")));
+}
+
+#[test]
 fn heart_ear_preference_round_trip() {
     use crate::device::HeartEar;
     let (mut s, _) = parse("{}");
