@@ -871,6 +871,9 @@ impl Core {
                 let spatial = *lock(&self.spatial);
                 let mut live = live_from_state(&s.state(), spatial, advert);
                 live.tracking_starting = s.tracking_starting();
+                if live.spatial_mode == SpatialMode::HeadTracked {
+                    live.head_pose = s.fresh_head_pose();
+                }
                 if live.spatial_mode != SpatialMode::Off {
                     live.spatial_status = match self.media() {
                         Some(m) if m.apo_active() => SpatialStatus::SystemActive,
@@ -1638,25 +1641,26 @@ impl Core {
         }
     }
 
-    pub fn set_spatial_mode(&self, mode: SpatialMode) {
-        let Some(session) = self.session() else { return };
-        let address = session.address();
+    /// A successful enqueue is distinct from the first confirmed tracking frame.
+    pub fn set_spatial_mode(&self, address: u64, mode: SpatialMode) -> bool {
+        let Some(session) = self.session().filter(|s| s.address() == address) else { return false };
         if mode != SpatialMode::HeadTracked {
             session.cancel_tracking_start();
         }
         if !self.media().is_some_and(|media| media.request_spatial_mode(session, mode)) {
             self.toast(Toast::SpatialModeFailed, address);
+            return false;
         }
+        true
     }
 
     /// Only the control worker writes tracking commands. Never hold snapshot locks during I/O.
     pub(crate) fn apply_spatial_mode(&self, session: &Arc<Session>, mode: SpatialMode) {
         let mut current = self.spatial_settings().0;
-        let success = change_spatial_mode(&mut current, mode, |on| session.set_head_tracking(on, || self.mark()));
-        if !success && session.tracking_stop_pending() {
-            // Even cleanup after a first-frame timeout can fail. Keep Stop retryable.
-            current = SpatialMode::HeadTracked;
-        }
+        let success = change_spatial_mode(
+            &mut current, mode, session.tracking_stop_pending(), session.fresh_head_pose().is_some(),
+            |on| session.set_head_tracking(on, || self.mark()),
+        );
         let Some(rt) = self.runtime() else { return };
         let mut spatial = lock(&self.spatial);
         if !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, session)) {
@@ -1682,8 +1686,7 @@ impl Core {
     pub fn calibrate_head_pose(&self) {
         let Some(rt) = self.runtime() else { return };
         let Some(session) = rt.manager.session() else { return };
-        let pose = { session.state().head_pose };
-        let Some(pose) = pose else { return };
+        let Some(pose) = session.fresh_head_pose() else { return };
         let mut sp = lock(&self.spatial);
         if sp.0 != SpatialMode::HeadTracked || !rt.manager.session().is_some_and(|current| Arc::ptr_eq(&current, &session)) {
             return;
@@ -1734,9 +1737,18 @@ impl Core {
     }
 }
 
-fn change_spatial_mode(current: &mut SpatialMode, requested: SpatialMode, write: impl FnOnce(bool) -> bool) -> bool {
+fn change_spatial_mode(
+    current: &mut SpatialMode, requested: SpatialMode, stop_pending: bool, fresh: bool,
+    write: impl FnOnce(bool) -> bool,
+) -> bool {
     let tracking = requested == SpatialMode::HeadTracked;
-    if (*current == SpatialMode::HeadTracked) != tracking && !write(tracking) {
+    // Retry a stalled stream from the centered fallback. A failed first-frame cleanup
+    // can leave Stop pending even though the UI never confirmed tracking.
+    if tracking && *current == SpatialMode::HeadTracked && !fresh {
+        *current = SpatialMode::Fixed;
+    }
+    let needs_write = if tracking { *current != SpatialMode::HeadTracked } else { stop_pending };
+    if needs_write && !write(tracking) {
         return false;
     }
     *current = requested;
@@ -1801,12 +1813,12 @@ mod tests {
     fn failed_tracking_start_keeps_previous_mode_and_allows_retry() {
         for previous in [SpatialMode::Off, SpatialMode::Fixed] {
             let mut mode = previous;
-            assert!(!change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| {
+            assert!(!change_spatial_mode(&mut mode, SpatialMode::HeadTracked, false, false, |on| {
                 assert!(on);
                 false
             }));
             assert_eq!(mode, previous);
-            assert!(change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| on));
+            assert!(change_spatial_mode(&mut mode, SpatialMode::HeadTracked, false, false, |on| on));
             assert_eq!(mode, SpatialMode::HeadTracked);
         }
     }
@@ -1815,14 +1827,27 @@ mod tests {
     fn failed_tracking_stop_keeps_tracking_and_allows_retry() {
         for requested in [SpatialMode::Off, SpatialMode::Fixed] {
             let mut mode = SpatialMode::HeadTracked;
-            assert!(!change_spatial_mode(&mut mode, requested, |on| {
+            assert!(!change_spatial_mode(&mut mode, requested, true, true, |on| {
                 assert!(!on);
                 false
             }));
             assert_eq!(mode, SpatialMode::HeadTracked);
-            assert!(change_spatial_mode(&mut mode, requested, |on| !on));
+            assert!(change_spatial_mode(&mut mode, requested, true, true, |on| !on));
             assert_eq!(mode, requested);
         }
+    }
+
+    #[test]
+    fn unconfirmed_tracking_keeps_stop_retryable_and_stalled_tracking_can_restart() {
+        let mut mode = SpatialMode::Off;
+        assert!(!change_spatial_mode(&mut mode, SpatialMode::Off, true, false, |_| false));
+        assert_eq!(mode, SpatialMode::Off);
+        assert!(change_spatial_mode(&mut mode, SpatialMode::Off, true, false, |on| !on));
+        mode = SpatialMode::HeadTracked;
+        assert!(!change_spatial_mode(&mut mode, SpatialMode::HeadTracked, true, false, |_| false));
+        assert_eq!(mode, SpatialMode::Fixed);
+        assert!(change_spatial_mode(&mut mode, SpatialMode::HeadTracked, true, false, |on| on));
+        assert_eq!(mode, SpatialMode::HeadTracked);
     }
 
     #[test]

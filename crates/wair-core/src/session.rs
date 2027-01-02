@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use wair_ipc::aap::{FromService, VoiceLink};
 
 use crate::aap::{self, setting};
-use crate::device::{Change, DeviceState, HeartRateStatus, ListeningMode, SessionStatus};
+use crate::device::{Change, DeviceState, HeadPose, HeartRateStatus, ListeningMode, SessionStatus};
 use crate::models;
 use crate::settings::{Capabilities, MicSide, PodSettings, ProximityKeys, StemModes};
 
@@ -136,6 +136,7 @@ struct Signals {
     keys_replies: u32,
     heart_rate_readings: u32,
     pose_samples: u64,
+    last_pose: Option<(Instant, HeadPose)>,
     tracking_starting: bool,
     tracking_cancelled: bool,
     ear_changes: u32,
@@ -449,6 +450,13 @@ impl Session {
 
     pub fn tracking_starting(&self) -> bool { lock(&self.inner.signals).tracking_starting }
 
+    /// A stalled motion stream must not leave the listener turned indefinitely.
+    pub fn fresh_head_pose(&self) -> Option<HeadPose> {
+        let signals = lock(&self.inner.signals);
+        let (received, pose) = signals.last_pose?;
+        (!signals.closed && received.elapsed() < Duration::from_secs(2)).then_some(pose)
+    }
+
     pub fn tracking_cancelled(&self) -> bool { lock(&self.inner.signals).tracking_cancelled }
 
     pub fn cancel_tracking_start(&self) {
@@ -457,17 +465,19 @@ impl Session {
 
     fn switch_tracking(&self, on: bool) -> bool {
         let inner = &self.inner;
-        let mut pending = lock(&inner.tracking_stop);
-        if let Some(stop) = *pending {
+        let pending = *lock(&inner.tracking_stop);
+        if let Some(stop) = pending {
             if !inner.write(stop) {
                 return false;
             }
-            *pending = None;
+            *lock(&inner.tracking_stop) = None;
         }
         lock(&inner.state).head_pose = None;
+        lock(&inner.signals).last_pose = None;
         if !on {
             return true;
         }
+        if self.tracking_cancelled() { return false; }
         // SoundStage requests connection ownership before subscribing on Windows.
         if !inner.write(&aap::setting(0x06, 1, 0)) || !matches!(inner.wait_for(inner.timings.ms(350), |s| s.tracking_cancelled), Ok(false)) {
             return false;
@@ -481,7 +491,7 @@ impl Session {
             if !inner.write(start) {
                 return false;
             }
-            *pending = Some(stop);
+            *lock(&inner.tracking_stop) = Some(stop);
             let received = inner.wait_for(inner.timings.ms(2000), |s| s.pose_samples != before || s.tracking_cancelled);
             if matches!(received, Ok(true)) && !self.tracking_cancelled() {
                 return true;
@@ -489,7 +499,7 @@ impl Session {
             if !inner.write(stop) {
                 return false;
             }
-            *pending = None;
+            *lock(&inner.tracking_stop) = None;
             if self.tracking_cancelled() { break; }
         }
         false
@@ -684,10 +694,16 @@ impl Inner {
             self.on_keys(keys);
         }
         let now = self.now_ms();
-        let change = self.update(|st| aap::apply(p, st, now));
-        if change.contains(Change::HEAD_POSE) {
-            self.signal(|s| s.pose_samples += 1);
-        }
+        let change = self.update(|st| {
+            let change = aap::apply(p, st, now);
+            if change.contains(Change::HEAD_POSE) {
+                self.signal(|s| {
+                    s.pose_samples += 1;
+                    s.last_pose = st.head_pose.map(|pose| (Instant::now(), pose));
+                });
+            }
+            change
+        });
         if change.contains(Change::HEART_RATE) {
             self.signal(|s| s.heart_rate_readings += 1);
         }

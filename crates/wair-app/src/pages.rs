@@ -417,13 +417,14 @@ pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
     group("features", Some("features.title"), rows, p)
 }
 
-fn pick_spatial_mode(_: &mut State, index: usize) {
+fn pick_spatial_mode(s: &mut State, index: usize) {
+    let Some(address) = s.snap.attached else { return };
     let mode = match index {
         1 => SpatialMode::Fixed,
         2 => SpatialMode::HeadTracked,
         _ => SpatialMode::Off,
     };
-    command(move |c| c.set_spatial_mode(mode));
+    command(move |c| { c.set_spatial_mode(address, mode); });
 }
 
 /// Spatial audio: Off, Fixed, or Head-tracked (follow laptop) with straight-posture calibration.
@@ -447,7 +448,7 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
             pick_spatial_mode,
         ));
 
-    if live.tracking_starting {
+    if live.tracking_starting && live.spatial_mode != SpatialMode::HeadTracked {
         block = block.child(text(t("spatial.waitingPose")).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
     }
     if live.spatial_mode != SpatialMode::Off {
@@ -479,7 +480,8 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
                         true,
                     )
                 }
-                None => (t("spatial.waitingPose"), 44.0, 22.0, false),
+                None if live.tracking_starting => (t("spatial.waitingPose"), 44.0, 22.0, false),
+                None => (t("spatial.stalled"), 44.0, 22.0, false),
             };
             let pad = col()
                 .key("spatial-pad")

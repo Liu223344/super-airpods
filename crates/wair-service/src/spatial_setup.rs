@@ -3,12 +3,12 @@
 //!
 //! The registry rules come from virtual-surround-sound (GPL-3.0) and
 //! soundstage-for-airpods (GPL-3.0): audiodg aggregates APOs, FxProperties denies
-//! administrators KEY_WRITE so it must be opened with QueryValues|SetValue only,
-//! and unsigned APOs need DisableProtectedAudioDG. Nothing here runs by itself;
-//! the caller decides when to install (the user must confirm first).
+//! administrators KEY_WRITE so it must be opened with QueryValues|SetValue only.
+//! Setup installs signed binaries only and leaves Windows audio protection enabled.
 
 use std::fs;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
@@ -66,12 +66,13 @@ const FX_COMPOSITE_EFX: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},15";
 const FX_SFX_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5";
 const FX_MFX_MODES: &str = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6";
 const FX_DISABLE_SYSFX: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
-/// Every FX value an uninstall restores, including ones install leaves untouched.
-const BACKED_UP_SLOTS: [&str; 9] = [
+/// The preview also rewrote stream effects and the user's enhancements setting.
+const LEGACY_SLOTS: [&str; 9] = [
     FX_ASSOCIATION, FX_SFX_CLSID, FX_MFX_CLSID, FX_EFX_CLSID,
     FX_COMPOSITE_SFX, FX_COMPOSITE_MFX, FX_SFX_MODES, FX_MFX_MODES,
     FX_DISABLE_SYSFX,
 ];
+const BACKED_UP_SLOTS: [&str; 4] = [FX_ASSOCIATION, FX_MFX_CLSID, FX_COMPOSITE_MFX, FX_MFX_MODES];
 /// SoundStage's backup convention: a slot that was absent before install.
 const ABSENT: &str = "!VALUE";
 
@@ -182,7 +183,7 @@ fn carries_our_apo(fx: &Key) -> io::Result<bool> {
 /// never overwrite the backup with our own CLSID.
 fn backup(fx: &Key, id: &str) -> io::Result<()> {
     let root = Key::create(BACKUP_ROOT)?;
-    if root.open_sub(id)?.is_some_and(|key| key.dword("Version") == Some(1)) {
+    if root.open_sub(id)?.is_some_and(|key| matches!(key.dword("Version"), Some(1 | 2))) {
         return Ok(());
     }
     let saved = root.create_sub(id)?;
@@ -197,7 +198,7 @@ fn backup(fx: &Key, id: &str) -> io::Result<()> {
             None => saved.set_string(slot, ABSENT)?,
         }
     }
-    saved.set_dword("Version", 1)
+    saved.set_dword("Version", 2)
 }
 
 /// Puts every backed-up slot back, then drops the backup. Endpoints without a
@@ -205,11 +206,17 @@ fn backup(fx: &Key, id: &str) -> io::Result<()> {
 fn restore(id: &str) -> io::Result<()> {
     let Some(root) = Key::open_writable(BACKUP_ROOT)? else { return Ok(()) };
     let Some(saved) = root.open_sub(id)? else { return Ok(()) };
-    if saved.dword("Version") != Some(1) {
-        return Ok(());
+    let slots = match saved.dword("Version") {
+        Some(1) => LEGACY_SLOTS.as_slice(),
+        Some(2) => BACKED_UP_SLOTS.as_slice(),
+        _ => return Ok(()),
+    };
+    if open_fx_read(id)?.is_none() {
+        // Windows removed this endpoint since installation. There is no chain to restore.
+        return root.delete_subtree(id);
     }
     let fx = open_fx(id)?;
-    for slot in BACKED_UP_SLOTS {
+    for &slot in slots {
         match saved.value(slot)? {
             Some(Value::String(v)) if v == ABSENT => fx.delete_value(slot)?,
             Some(Value::String(v)) => fx.set_string(slot, &v)?,
@@ -270,45 +277,35 @@ fn class_registered() -> bool {
 /// Preserve the existing stream and mode chains. Run a single instance after the
 /// mode mix, so mono browser streams reach the APO as stereo and share one HRTF.
 fn attach(fx: &Key) -> io::Result<()> {
-    for (classic, composite) in [(FX_SFX_CLSID, FX_COMPOSITE_SFX), (FX_MFX_CLSID, FX_COMPOSITE_MFX)] {
-        let mut list = match fx.value(composite)? {
-            Some(Value::MultiString(values)) => values,
-            None => Vec::new(),
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, composite)),
+    let mut list = match fx.value(FX_COMPOSITE_MFX)? {
+        Some(Value::MultiString(values)) => values,
+        None => Vec::new(),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, FX_COMPOSITE_MFX)),
+    };
+    if let Some(value) = fx.value(FX_MFX_CLSID)? {
+        let Value::String(id) = value else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, FX_MFX_CLSID));
         };
-        if let Some(value) = fx.value(classic)? {
-            let Value::String(id) = value else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, classic));
-            };
-            if !id.is_empty() && !list.iter().any(|v| v.eq_ignore_ascii_case(&id)) {
-                list.insert(0, id);
-            }
+        if !id.is_empty() && !list.iter().any(|v| v.eq_ignore_ascii_case(&id)) {
+            list.insert(0, id);
         }
-        list.retain(|id| !id.eq_ignore_ascii_case(CLSID));
-        if classic == FX_MFX_CLSID {
-            list.push(CLSID.to_string());
-        }
-        if !list.is_empty() {
-            fx.set_multi_string(composite, &list)?;
-        } else {
-            fx.delete_value(composite)?;
-        }
-        fx.delete_value(classic)?;
     }
+    list.retain(|id| !id.eq_ignore_ascii_case(CLSID));
+    list.push(CLSID.to_string());
+    fx.set_multi_string(FX_COMPOSITE_MFX, &list)?;
+    fx.delete_value(FX_MFX_CLSID)?;
     if fx.value(FX_ASSOCIATION)?.is_none() {
         fx.set_string(FX_ASSOCIATION, NULL_GUID)?;
     }
-    ensure_default_mode(fx, FX_SFX_MODES)?;
-    ensure_default_mode(fx, FX_MFX_MODES)?;
-    fx.set_dword(FX_DISABLE_SYSFX, 0)?;
-    Ok(())
+    ensure_default_mode(fx, FX_MFX_MODES)
 }
 
 /// Adds the default processing mode without dropping modes the user already has.
 fn ensure_default_mode(fx: &Key, slot: &str) -> io::Result<()> {
     let mut modes = match fx.value(slot)? {
         Some(Value::MultiString(list)) => list,
-        _ => Vec::new(),
+        None => Vec::new(),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, slot)),
     };
     if !modes.iter().any(|mode| mode.eq_ignore_ascii_case(DEFAULT_MODE)) {
         modes.push(DEFAULT_MODE.to_string());
@@ -319,37 +316,46 @@ fn ensure_default_mode(fx: &Key, slot: &str) -> io::Result<()> {
 
 // Files
 
-/// Copies the three DLLs next to each other in the stable directory. Existing
-/// files with the same length and mtime are left alone; a loaded DLL that needs
-/// replacing fails here, before any registry write.
+/// Check the entire APO load chain without showing UI or fetching certificates.
+/// Windows still decides whether the protected audio engine may load the modules.
+fn verify_signature(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_UI_NONE, WinVerifyTrust,
+    };
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: name.as_ptr(),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: the file, path and trust data remain valid for this synchronous call.
+    let status = unsafe { WinVerifyTrust(ptr::null_mut(), &mut action, ptr::from_mut(&mut data).cast()) };
+    if status != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+            format!("{} failed Authenticode verification ({status:#x})", path.display())));
+    }
+    Ok(())
+}
+
+/// Verify the actual deployed files before registering the class. Timestamps and
+/// lengths cannot tell two builds apart, particularly on a same-version upgrade.
 fn deploy(dll_dir: &Path) -> io::Result<PathBuf> {
     let target = Path::new(INSTALL_DIR);
-    // Preflight every source before creating or touching the install directory.
-    let sources: Vec<(PathBuf, fs::Metadata)> = DLLS
-        .iter()
-        .map(|name| {
-            let source = dll_dir.join(name);
-            let meta = fs::metadata(&source)?;
-            if !meta.is_file() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a file", source.display())));
-            }
-            Ok((source, meta))
-        })
-        .collect::<io::Result<_>>()?;
     fs::create_dir_all(target)?;
-    for (source, source_meta) in sources {
-        let destination = target.join(source.file_name().unwrap());
-        if let Ok(dest_meta) = fs::metadata(&destination) {
-            let same = dest_meta.len() == source_meta.len()
-                && dest_meta.modified().ok() == source_meta.modified().ok();
-            if same { continue }
-        }
-        fs::copy(&source, &destination)?;
-        // Keep the source timestamp so the next install can skip the copy.
-        if let Ok(mtime) = source_meta.modified() {
-            let file = fs::OpenOptions::new().write(true).open(&destination)?;
-            file.set_modified(mtime)?;
-        }
+    for name in DLLS {
+        let destination = target.join(name);
+        fs::copy(dll_dir.join(name), &destination)?;
+        verify_signature(&destination)?;
     }
     Ok(target.join(DLLS[0]))
 }
@@ -513,11 +519,35 @@ fn resume_audio(pause: &AudioPause) -> io::Result<()> {
 
 // Public API
 
-/// Installs the APO: deploy DLLs, register the COM class, back up and attach
-/// every AirPods stereo render endpoint, allow unsigned APOs, restart audio.
-/// Requires administrator. Fails before any registry write when a DLL is
-/// missing or locked, so a retry never sees a half-installed state.
+/// An older preview changed a machine-wide policy to load unsigned DLLs.
+/// Only undo our own change, preserving any subsequent administrator override.
+fn restore_legacy_policy(state: &Key) -> io::Result<()> {
+    let Some(previous) = state.value("PreviousDisableProtectedAudioDG")? else { return Ok(()) };
+    if let Some(policy) = Key::open_writable(AUDIO_POLICY_KEY)? {
+        if policy.dword("DisableProtectedAudioDG") == Some(1) {
+            match previous {
+                Value::String(v) if v == ABSENT => policy.delete_value("DisableProtectedAudioDG")?,
+                Value::DWord(v) if v != 1 => policy.set_dword("DisableProtectedAudioDG", v)?,
+                _ => {}
+            }
+        }
+    }
+    state.delete_value("PreviousDisableProtectedAudioDG")
+}
+
+/// Install or refresh the optional system effect. An unavailable effect never
+/// requires weakening audio protection or changing disabled audio enhancements.
 pub fn install(dll_dir: &Path) -> io::Result<()> {
+    if let Some(state) = Key::open(STATE_KEY)? {
+        if state.dword("OwnsApo") != Some(1) {
+            return Err(io::Error::other("spatial installation is not owned by this installer"));
+        }
+        if state.value("PreviousDisableProtectedAudioDG")?.is_some() {
+            // Remove the legacy unsigned chain even when this upgrade must fall back.
+            drop(state);
+            uninstall()?;
+        }
+    }
     let targets = endpoints()?;
     if targets.is_empty() {
         return Err(io::Error::new(
@@ -527,29 +557,24 @@ pub fn install(dll_dir: &Path) -> io::Result<()> {
     }
     // Check access and source files before interrupting any running services.
     for target in &targets {
-        open_fx(&target.id)?;
+        if open_fx(&target.id)?.dword(FX_DISABLE_SYSFX).unwrap_or(0) != 0 {
+            return Err(io::Error::other("audio enhancements are disabled for AirPods"));
+        }
     }
     for name in DLLS {
-        fs::File::open(dll_dir.join(name))?;
+        verify_signature(&dll_dir.join(name))?;
     }
-    let fresh = Key::open(STATE_KEY)?.is_none() && !class_registered()
-        && !Path::new(INSTALL_DIR).exists();
+    if Key::open(STATE_KEY)?.is_none() && (class_registered()
+        || DLLS.iter().any(|name| Path::new(INSTALL_DIR).join(name).exists())) {
+        return Err(io::Error::other("existing spatial files or COM class have no ownership record"));
+    }
     // Stop audio before touching files: audiodg may hold an old copy loaded.
     let pause = pause_audio()?;
     let result = (|| -> io::Result<()> {
-        let dll_path = deploy(dll_dir)?;
-        register_class(&dll_path)?;
         let state = Key::create(STATE_KEY)?;
         state.set_dword("OwnsApo", 1)?;
-        // Remember the unsigned-APO policy once, so a reinstall does not
-        // overwrite the original value with the 1 we already wrote.
-        let policy = Key::create(AUDIO_POLICY_KEY)?;
-        if state.value("PreviousDisableProtectedAudioDG")?.is_none() {
-            match policy.value("DisableProtectedAudioDG")? {
-                Some(Value::DWord(v)) => state.set_dword("PreviousDisableProtectedAudioDG", v)?,
-                _ => state.set_string("PreviousDisableProtectedAudioDG", ABSENT)?,
-            }
-        }
+        let dll_path = deploy(dll_dir)?;
+        register_class(&dll_path)?;
         let mut attached = Vec::new();
         for endpoint in &targets {
             let fx = open_fx(&endpoint.id)?;
@@ -560,10 +585,11 @@ pub fn install(dll_dir: &Path) -> io::Result<()> {
         state.set_multi_string("EndpointGuids", &attached)?;
         state.set_dword("EndpointCount", attached.len() as u32)?;
         state.set_dword("Enabled", 1)?;
-        policy.set_dword("DisableProtectedAudioDG", 1)?;
         Ok(())
     })();
-    let rollback = if fresh && result.is_err() { remove_while_stopped() } else { Ok(()) };
+    // On a partial upgrade restore the original effects rather than let the
+    // audio engine load a mix of old and new DLLs.
+    let rollback = if result.is_err() { remove_while_stopped() } else { Ok(()) };
     resume_audio(&pause)?;
     rollback?;
     result
@@ -582,11 +608,11 @@ pub fn uninstall() -> io::Result<()> {
 }
 
 fn remove_while_stopped() -> io::Result<()> {
-    let state = Key::open(STATE_KEY)?;
-    let mut ids = state
-        .as_ref()
-        .and_then(|state| state.multi_string("EndpointGuids"))
-        .unwrap_or_default();
+    let Some(state) = Key::open_writable(STATE_KEY)? else { return Ok(()) };
+    if state.dword("OwnsApo") != Some(1) { return Ok(()) }
+    restore_legacy_policy(&state)?;
+    let mut ids = state.multi_string("EndpointGuids").unwrap_or_default();
+    drop(state);
     // Backups are the source of truth: an endpoint may have been removed from
     // the state list, or Windows may have dropped a now-unplugged endpoint.
     if let Some(backups) = Key::open(BACKUP_ROOT)? {
@@ -596,9 +622,6 @@ fn remove_while_stopped() -> io::Result<()> {
             }
         }
     }
-    let previous_policy = state
-        .as_ref()
-        .map(|state| state.value("PreviousDisableProtectedAudioDG")).transpose()?.flatten();
     for id in &ids {
         restore(id)?;
     }
@@ -623,15 +646,6 @@ fn remove_while_stopped() -> io::Result<()> {
         }
     }
     unregister_class()?;
-    // Restore the unsigned-APO policy we changed, if we recorded it.
-    if let Some(previous) = previous_policy {
-        let policy = Key::create(AUDIO_POLICY_KEY)?;
-        match previous {
-            Value::String(v) if v == ABSENT => policy.delete_value("DisableProtectedAudioDG")?,
-            Value::DWord(v) => policy.set_dword("DisableProtectedAudioDG", v)?,
-            _ => {}
-        }
-    }
     // Only remove the DLLs we own; the directory may hold other files.
     for name in DLLS {
         let path = Path::new(INSTALL_DIR).join(name);
@@ -685,7 +699,7 @@ mod tests {
     #[test]
     fn airpods_a2dp_filter() {
         assert!(is_airpods_a2dp(
-            "SsuJo_ 的AirPods Pro 3",
+            "测试的 AirPods Pro 3",
             "BTHENUM",
             r"microsoft_bluetooth_a2dp_src.inf:Bluetooth\BthA2dpSrc",
         ));
@@ -694,9 +708,7 @@ mod tests {
         assert!(!is_airpods_a2dp("Speakers", "HDAUDIO", "BthA2dpSrc"));
     }
 
-    /// Read-only against the live registry: the developer's AirPods stereo
-    /// endpoint is enumerated, Hands-Free is not, and the APO is not attached
-    /// until the user confirms installation.
+    /// Read-only enumeration of paired stereo endpoints and their configuration.
     #[test]
     #[ignore = "reads this machine's registry"]
     fn live_enumerates_the_airpods_stereo_endpoint() {
@@ -709,7 +721,7 @@ mod tests {
         println!("status: {:?}", status());
     }
 
-    /// The MMDevices subkey name is the GUID the APO names its shared section with.
+    /// MMDevices render keys use brace-delimited GUIDs.
     #[test]
     #[ignore = "reads this machine's registry"]
     fn live_endpoint_id_is_the_render_guid() {

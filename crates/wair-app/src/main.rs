@@ -560,7 +560,6 @@ fn toast_bar(s: &State) -> Option<El> {
         Toast::NoResponse => t("toast.noResponse"),
         Toast::SpatialModeFailed => t("toast.spatialModeFailed"),
         Toast::LowLatencyFailed => t("toast.lowLatencyFailed"),
-        Toast::SpatialModeFailed => t("toast.spatialModeFailed"),
         Toast::MicFailed(code) => coded("toast.micFailed", code),
         Toast::MicModelFailed(code) => coded("toast.micModelFailed", code),
         Toast::MicModeStopped => coded("toast.micModeStopped", Some("M3")),

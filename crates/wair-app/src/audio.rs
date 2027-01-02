@@ -337,12 +337,15 @@ impl Media {
         // The endpoint effect on the attached pair, once enabled. Owned here so the mapping
         // drops (and the effect lets audio pass) on this thread.
         let mut spatial = Endpoint::default();
+        let mut tracking_live = false;
         // How long the app waits for head motion before refreshing the effect's pose.
         const POSE_TICK: Duration = Duration::from_millis(500);
         let mut next_tick = Instant::now() + POSE_TICK;
         loop {
             if Instant::now() >= next_tick {
-                if let Some(a) = fed.as_ref().map(|pair| pair.address) { self.spatial_tick(a, &mut spatial, None); }
+                if let Some(pair) = &fed {
+                    self.spatial_tick(pair.address, &mut spatial, &mut tracking_live);
+                }
                 next_tick = Instant::now() + POSE_TICK;
             }
             let f = match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
@@ -365,6 +368,7 @@ impl Media {
                         self.mixer.set_spatial_pose(None);
                         self.apo_active.store(false, Ordering::Release);
                         spatial = Endpoint::default();
+                        tracking_live = false;
                     }
                     // Waits for the mic thread to reset, so the next attach starts clean.
                     self.mic.detached(a);
@@ -377,11 +381,7 @@ impl Media {
                     if address != Some(pose_address) {
                         continue;
                     }
-                    let Some(core) = backend::get() else { continue };
-                    let Some(session) = core.session().filter(|s| s.address() == pose_address) else { continue };
-                    let (mode, zero) = core.spatial_settings();
-                    let raw = session.state().head_pose;
-                    self.spatial_tick(pose_address, &mut spatial, Some(listener_pose(mode, raw, zero)));
+                    self.spatial_tick(pose_address, &mut spatial, &mut tracking_live);
                 }
                 Feed::Changed(a, change) => {
                     if address != Some(a) {
@@ -458,15 +458,14 @@ impl Media {
     }
 
     /// Hands the listener pose to the endpoint effect on the pair, which then renders every
-    /// stereo stream Windows sends there. A ready endpoint takes over from the mixer.
-    /// `pose`: None keeps the last mode and pose (the periodic refresh).
-    fn spatial_tick(&self, address: u64, spatial: &mut Endpoint, pose: Option<Option<HeadPose>>) {
+    /// stereo stream Windows sends there. Only acknowledged rendering replaces the mixer.
+    fn spatial_tick(&self, address: u64, spatial: &mut Endpoint, tracking_live: &mut bool) {
         let Some(core) = backend::get() else { return };
         let Some(session) = core.session().filter(|s| s.address() == address) else { return };
-        let pose = pose.unwrap_or_else(|| {
-            let (mode, zero) = core.spatial_settings();
-            listener_pose(mode, session.state().head_pose, zero)
-        });
+        let (mode, zero) = core.spatial_settings();
+        let raw = session.fresh_head_pose();
+        let live = mode == SpatialMode::HeadTracked && raw.is_some();
+        let pose = listener_pose(mode, raw, zero);
         // Dropping the mapping writes Off. Keep the first publication alive until the
         // next audio callback can acknowledge it, even when the frame count is zero.
         let ready = pose.is_some() && spatial.ready(address);
@@ -474,8 +473,11 @@ impl Media {
         if pose.is_none() {
             *spatial = Endpoint::default();
         }
-        self.apo_active.store(rendering, Ordering::Release);
-        self.mixer.set_spatial_pose(pose.filter(|_| !ready));
+        self.mixer.set_spatial_pose(pose.filter(|_| !rendering));
+        if self.apo_active.swap(rendering, Ordering::AcqRel) != rendering || *tracking_live != live {
+            *tracking_live = live;
+            core.mark();
+        }
     }
 
     fn feed_attached(&self, address: u64, fed: &mut Option<Attached>) {

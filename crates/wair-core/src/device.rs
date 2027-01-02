@@ -121,7 +121,8 @@ impl Battery {
 }
 
 /// Spatial audio mode selected in the UI.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SpatialMode {
     #[default]
     Off,
