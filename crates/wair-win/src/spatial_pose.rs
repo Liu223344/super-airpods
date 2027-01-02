@@ -144,4 +144,3 @@ impl Endpoint {
             .is_some_and(|mapping| mapping.publish(pose))
     }
 }
-
