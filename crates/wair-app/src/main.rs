@@ -57,6 +57,9 @@ use ui::{blue, label, surface};
 use wair_core::device::{Battery, BatteryStatus, ListeningMode};
 use wair_core::settings::{Capabilities, SettingsStore};
 
+#[cfg(debug_assertions)]
+const APP_TITLE: &str = "super-airpods test";
+#[cfg(not(debug_assertions))]
 const APP_TITLE: &str = concat!("super-airpods ", env!("CARGO_PKG_VERSION"));
 const APP_ID: &str = "org.wair-pods.app";
 const TOAST_FOR: Duration = Duration::from_secs(5);

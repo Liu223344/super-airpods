@@ -292,8 +292,9 @@ impl ServiceView {
     /// The adapter is not on USB (B3): the app runs limited, without AAP and the mic.
     pub fn adapter_unsupported(&self) -> bool { self.state == Some(ServiceState::Unsupported) && self.detail == "not-usb" }
 
-    /// The installed version, or the app's while the service has not said.
+    /// Display only. The updater still compares numeric versions.
     pub fn version(&self) -> String {
+        if cfg!(debug_assertions) { return "test".into(); }
         if self.update.installed.is_empty() { env!("CARGO_PKG_VERSION").to_string() } else { self.update.installed.clone() }
     }
 
