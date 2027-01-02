@@ -136,6 +136,7 @@ pub struct Prefs {
     pub case_popup: bool,
     /// Connect a pair whose case opens nearby.
     pub connect_on_open: bool,
+    pub auto_switch_input: bool,
     /// The heart-rate overlay (defaults while the file has none).
     pub heart_overlay: wair_core::settings::HeartOverlay,
     /// "system" or a locale code.
@@ -457,9 +458,13 @@ pub fn start() -> io::Result<String> {
     if let Some(path) = overlay_path()
         && let Ok(text) = std::fs::read_to_string(path)
         && let Ok((settings, _)) = wair_core::settings::Settings::from_json(&text)
-        && let Some(cfg) = settings.heart_overlay
     {
-        store.settings.heart_overlay = Some(cfg);
+        if let Some(cfg) = settings.heart_overlay {
+            store.settings.heart_overlay = Some(cfg);
+        }
+        if let Some(on) = settings.ui.auto_switch_input {
+            store.settings.ui.auto_switch_input = Some(on);
+        }
     }
     crate::history::start();
     crate::battery_log::start();
@@ -848,6 +853,7 @@ impl Core {
                 heart_ear: ui.heart_ear,
                 case_popup: ui.show_case_popup != Some(false),
                 connect_on_open: ui.connect_on_case_open == Some(true),
+                auto_switch_input: ui.auto_switch_input == Some(true),
                 heart_overlay: store.settings.heart_overlay.clone().unwrap_or_default(),
                 language: ui.language.clone(),
                 startup: wair_win::startup::is_enabled(),
@@ -1295,17 +1301,30 @@ impl Core {
         });
     }
 
+    pub fn set_auto_switch_input(&self, on: bool) {
+        self.save_ui("automatic input switching", |ui| ui.auto_switch_input.replace(on) != Some(on));
+        self.save_local_preferences();
+        if let Some(media) = self.media() {
+            media.inputs_changed();
+        }
+    }
+
+    /// These preferences must survive the legacy profile copy on startup.
+    fn save_local_preferences(&self) {
+        let Some(path) = overlay_path() else { return };
+        let store = self.profile.lock();
+        let mut settings = wair_core::settings::Settings { heart_overlay: store.settings.heart_overlay.clone(), ..Default::default() };
+        settings.ui.auto_switch_input = store.settings.ui.auto_switch_input;
+        if let Err(e) = wair_core::settings::write_atomic(&path, settings.to_json().as_bytes()) {
+            log::warn!("local preferences not saved: {e}");
+        }
+    }
+
     /// Changes the heart-rate overlay's settings (created on first change).
     pub fn set_heart_overlay(&self, f: impl FnOnce(&mut wair_core::settings::HeartOverlay)) {
         let mut cfg = self.profile.lock().settings.heart_overlay.clone().unwrap_or_default();
         f(&mut cfg);
         let cfg = cfg.normalized();
-        if let Some(path) = overlay_path() {
-            let settings = wair_core::settings::Settings { heart_overlay: Some(cfg.clone()), ..Default::default() };
-            if let Err(e) = wair_core::settings::write_atomic(&path, settings.to_json().as_bytes()) {
-                log::warn!("persistent heart overlay settings: {e}");
-            }
-        }
         if let Err(e) = self.profile.update(|store| {
             let changed = store.settings.heart_overlay.as_ref() != Some(&cfg);
             store.settings.heart_overlay = Some(cfg);
@@ -1313,6 +1332,7 @@ impl Core {
         }) {
             log::warn!("heart overlay not saved: {e}");
         }
+        self.save_local_preferences();
         self.mark();
     }
 

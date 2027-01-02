@@ -103,11 +103,18 @@ pub fn spatial_diag(snap: &Snapshot, live: Option<&Live>, p: &Pal) -> Vec<El> {
         SpatialMode::HeadTracked => t("spatial.followLaptop"),
     };
     let raw_text = match live.and_then(|l| l.head_pose) {
-        Some(pose) => format!("yaw {:+.1}° · pitch {:+.1}° · roll {:+.1}°", pose.yaw, pose.pitch, pose.roll),
+        Some(pose) => tf("spatial.diag.rawAngles", &[
+            ("yaw", &format!("{:+.1}", pose.yaw)),
+            ("pitch", &format!("{:+.1}", pose.pitch)),
+            ("roll", &format!("{:+.1}", pose.roll)),
+        ]),
         None => t("spatial.diag.noPose"),
     };
     let zero_text = match live {
-        Some(l) if l.head_calibrated => format!("yaw {:+.1}° · pitch {:+.1}°", l.head_zero.yaw, l.head_zero.pitch),
+        Some(live) if live.head_calibrated => tf("spatial.diag.zeroAngles", &[
+            ("yaw", &format!("{:+.1}", live.head_zero.yaw)),
+            ("pitch", &format!("{:+.1}", live.head_zero.pitch)),
+        ]),
         _ => t("spatial.diag.notCalibrated"),
     };
     let sensor_rows = vec![

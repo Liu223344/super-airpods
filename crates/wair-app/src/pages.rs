@@ -952,6 +952,11 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
         audio.extend(rows);
     }
     if !limited {
+        let auto_switch = prefs.auto_switch_input;
+        audio.push(switch_row("auto-switch-input", &t("windows.autoSwitchInput"), Some(&t("windows.autoSwitchInputDesc")), auto_switch, move |s| {
+            s.snap.prefs.auto_switch_input = !auto_switch;
+            command(move |c| c.set_auto_switch_input(!auto_switch));
+        }));
         audio.push(nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes));
     }
     audio.push(nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer));
