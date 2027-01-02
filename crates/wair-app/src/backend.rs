@@ -448,6 +448,9 @@ pub fn start() -> io::Result<String> {
     let dir = profile_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
     log::info!("profile: {}", dir.display());
     let mut store = SettingsStore::open(&dir, None, |b| wair_win::dpapi::unprotect(b).ok());
+    if let Some(language) = SettingsStore::preferred_language() {
+        store.settings.ui.language = language;
+    }
     // Keep these preferences when the old app's profile is copied at startup.
     if let Some(path) = overlay_path()
         && let Ok(text) = std::fs::read_to_string(path)
@@ -1360,6 +1363,9 @@ impl Core {
 
     /// "system" or a locale code.
     pub fn set_language(&self, code: &str) {
+        if let Err(error) = SettingsStore::save_language(code) {
+            log::warn!("persistent language setting: {error}");
+        }
         self.save_ui("language", |ui| {
             let changed = ui.language != code;
             ui.language = code.to_string();

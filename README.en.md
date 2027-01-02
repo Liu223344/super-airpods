@@ -165,6 +165,10 @@ Start the matching `wair-pods.exe` in the same Windows logon session. Run these 
 
 Device commands write JSON to stdout. Exit code 0 means a successful query or submitted request, 1 an operation error, and 2 invalid arguments. Check `status` after an asynchronous connection or disconnection. A disconnected pair returns `connected: false`. Unknown levels are `null` and `batteryCached` marks readings carried over from the previous session.
 
+The installer, app, CLI and MCP server support English (`en`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), Japanese (`ja`), Korean (`ko`), German (`de`), French (`fr`), Spanish (`es`) and Italian (`it`). On a fresh interactive install, select the language before the license agreement. Setup preserves existing preferences. To change the language later, go to **Windows settings → Appearance and shortcuts → Language**.
+
+CLI and MCP help, errors and tool descriptions use the first available setting: `--lang`, the `WAIR_LANG` environment variable, the tray language preference, then the Windows display language. For example, run `wair-cli --lang ja --help` or set the MCP client's `args` to `["mcp", "--lang", "ja"]`. Tool names, JSON fields and enum values stay the same in every language.
+
 For an MCP client with stdio support, set the absolute path to the executable. This example uses the default installation folder.
 
 ```json
@@ -182,7 +186,9 @@ Available tools include `list_devices`, `get_status`, `get_battery`, `connect`, 
 
 ## Building from source
 
-Use Windows x64, stable Rust with the MSVC toolchain, the Windows SDK and Inno Setup 6. The packaging script builds the native audio libraries and downloads the required models.
+Use Windows x64, stable Rust with the MSVC toolchain and the Windows SDK. The packaging script builds the native audio libraries and downloads the required models.
+
+Packaging requires Inno Setup 6 (e.g. 6.7.3) or 7. The repository [includes the Simplified and Traditional Chinese translations](installer/Languages/README.md). Keep the English, Japanese, Korean, German, French, Spanish and Italian files that ship with the compiler. Before building, `build.ps1` looks for a complete installation of 7, then 6, and lists missing files if neither is usable.
 
 ```powershell
 git clone https://github.com/Liu223344/super-airpods.git

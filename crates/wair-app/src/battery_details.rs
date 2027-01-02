@@ -101,6 +101,10 @@ fn points(samples: &crate::battery_log::Samples) -> impl Iterator<Item = (usize,
     samples.iter().enumerate().filter_map(|(i, value)| value.map(|(level, charging)| (i, level, charging)))
 }
 
+fn percentage(level: u8) -> String {
+    tf("battery.pct", &[("pct", &level.to_string())])
+}
+
 fn chart(stats: &Stats, single: bool, p: &ui::Pal) -> El {
     use rune::{Shape, canvas_with};
     let index = if single { 3 } else { stats.part };
@@ -185,18 +189,24 @@ fn chart(stats: &Stats, single: bool, p: &ui::Pal) -> El {
         })
         .on_hover_change(|s: &mut State,inside,tx| { if !inside { s.battery_stats.hover = None; tx.instant(); } })
         .child(plot);
-    let axis = col().h(102.).child(label("100%",10.,500.,p.label2)).child(el().grow(1.))
-        .child(label("50%",10.,500.,p.label2)).child(el().grow(1.)).child(label("0%",10.,500.,p.label2));
+    let axis = col().h(102.).child(label(&percentage(100),10.,500.,p.label2)).child(el().grow(1.))
+        .child(label(&percentage(50),10.,500.,p.label2)).child(el().grow(1.)).child(label(&percentage(0),10.,500.,p.label2));
     card = card.child(row().w_full().gap(6.).child(graph).child(axis));
     let mut scale = row().w_full().pr(34.);
-    for (i, name) in (if stats.day { ["−24h","−18h","−12h","−6h"] } else { ["−60m","−45m","−30m","−15m"] }).iter().enumerate() {
-        scale = scale.child(label(name,10.,500.,p.label2)).child(el().key(format!("tick-{i}")).grow(1.));
+    let (unit, ticks) = if stats.day { ("battery.hours", [24,18,12,6]) } else { ("battery.minutes", [60,45,30,15]) };
+    for (index, tick) in ticks.into_iter().enumerate() {
+        let name = tf(unit, &[("n", &format!("−{tick}"))]);
+        scale = scale.child(label(&name,10.,500.,p.label2)).child(el().key(format!("tick-{index}")).grow(1.));
     }
     card = card.child(scale.child(label(&t("battery.now"),10.,500.,p.label2)));
     if let Some(i) = hover {
         let age = (59-i) as u64*width;
-        let time = if stats.day { format!("−{}…−{} min", age+width-1, age) } else { format!("−{age} min") };
-        let value = samples[i].map_or_else(|| t("battery.empty"), |(n,c)| format!("{n}%  {}", if c { t("battery.charge") } else { String::new() }));
+        let span = if stats.day { format!("−{}…−{age}", age+width-1) } else { format!("−{age}") };
+        let time = tf("battery.minutes", &[("n", &span)]);
+        let value = samples[i].map_or_else(|| t("battery.empty"), |(level, charging)| {
+            let value = percentage(level);
+            if charging { format!("{value}  {}", t("battery.charge")) } else { value }
+        });
         card.child(note(format!("{time}    {value}"),p))
     } else {
         let mut legend = row().w_full().center_y().gap(5.);
@@ -267,7 +277,7 @@ pub(super) fn panel(s: &State, live: &Live, single: bool, p: &ui::Pal) -> El {
             continue;
         }
         let color = b.percent.map_or(p.label2, |n| ui::level_color(n, b.status == BatteryStatus::Charging));
-        let value = b.percent.map_or_else(|| "—".into(), |n| format!("{n}%"));
+        let value = b.percent.map_or_else(|| "—".into(), percentage);
         let mut part = col().w_full().gap(4.)
             .child(row().w_full().center_y().gap(8.)
                 .child(label(&t(names[i]), 14., 600., p.ink))

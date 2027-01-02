@@ -8,7 +8,7 @@ use wair_core::{mac, settings::Capabilities};
 
 use super::state_json;
 use crate::backend::{Conn, Core, Snapshot};
-use crate::{hotkeys, i18n::t};
+use crate::hotkeys;
 
 pub fn start_control(core: &'static Arc<Core>) {
     let latest = Arc::new(Mutex::new(None));
@@ -28,7 +28,7 @@ pub fn start_control(core: &'static Arc<Core>) {
         let result = wair_win::pipe::tray::serve(|message| {
             let snap = latest.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let reply = serde_json::from_slice(message).map_err(|e| e.to_string()).and_then(|request| {
-                let snap = snap.as_deref().ok_or("Tray is starting. Retry shortly.")?;
+                let snap = snap.as_deref().ok_or("cli.err.starting")?;
                 handle(core, snap, request)
             });
             serde_json::to_vec(&reply).expect("JSON reply")
@@ -82,37 +82,36 @@ fn handle(core: &Arc<Core>, snap: &Snapshot, request: Request) -> Reply {
         Request::Devices => Ok(devices(snap)),
         Request::Battery => Ok(status(snap, true)),
         Request::Connect { address } => {
-            let pair = snap.pair(address).ok_or("Unknown address. List paired devices first.")?;
+            let pair = snap.pair(address).ok_or("cli.err.unknownAddress")?;
             if matches!(pair.conn, Conn::Connected | Conn::Connecting) {
-                return Err("Device is already connected or connecting.".into());
+                return Err("cli.err.alreadyConnected".into());
             }
             core.connect(address);
             Ok(json!({"requested": "connect", "address": mac::format(address)}))
         }
         Request::Disconnect => {
-            let address = snap.attached.ok_or("No connected AirPods.")?;
+            let address = snap.attached.ok_or("cli.err.notConnected")?;
             core.disconnect(address);
             Ok(json!({"requested": "disconnect", "address": mac::format(address)}))
         }
         Request::SetListeningMode { mode } => {
             if snap.limited() {
-                return Err(t("osd.limited"));
+                return Err("osd.limited".into());
             }
-            let session =
-                core.session().filter(|s| snap.attached == Some(s.address())).ok_or("No active AirPods control session.")?;
+            let session = core.session().filter(|session| snap.attached == Some(session.address())).ok_or("cli.err.noSession")?;
             {
                 let state = session.state();
                 if !state.capabilities().has(Capabilities::LISTENING_MODE) || !hotkeys::allowed(&state, mode) {
-                    return Err("Listening mode unavailable for this device or its current settings.".into());
+                    return Err("cli.err.modeUnavailable".into());
                 }
                 if let Some(reason) = hotkeys::noise_blocked(&state, mode) {
-                    return Err(t(reason));
+                    return Err(reason.into());
                 }
             }
             let sent = session.set_listening_mode(mode);
             core.mark();
             if !sent {
-                return Err(t("toast.noResponse"));
+                return Err("toast.noResponse".into());
             }
             Ok(json!({"requested": "setListeningMode", "mode": mode, "address": mac::format(session.address())}))
         }
