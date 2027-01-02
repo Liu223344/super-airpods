@@ -506,6 +506,8 @@
     "windows.latencyMicDesc": "앱이 마이크를 여는 즉시 사용할 수 있습니다.",
     "windows.latencyMicNote": "마이크가 계속 켜져 있어 AirPods 배터리 소모가 늘어날 수 있습니다.",
     "windows.latencyMicHdNote": "소리가 모노로 유지되며 AirPods 배터리 소모가 늘어날 수 있습니다.",
+    "windows.autoSwitchInput": "입력 장치 자동 전환",
+    "windows.autoSwitchInputDesc": "AirPods을 연결하면 헤드셋을 Windows 기본 입력 장치로 설정하고 연결을 해제하면 이전 입력 장치로 복원합니다.",
     "windows.startup": "Windows 시작 시 실행",
     "windows.startupDesc": "로그인하면 트레이에서 실행됩니다.",
     "windows.theme": "테마",
