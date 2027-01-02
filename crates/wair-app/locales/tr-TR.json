@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpods ile birlikte sunulan gürültü azaltma modelleri ve kitaplıkları geliştiricilerine aittir ve kendi lisansları kapsamında kullanılır. super-airpods bunlar üzerinde herhangi bir sahiplik iddia etmez.",
     "legal.openNotices": "Üçüncü taraf bildirimleri",
     "legal.licenseTitle": "Lisans",
-    "legal.licenseBody": "wair-pods, GNU General Public License sürüm 3 kapsamında özgür bir yazılımdır. Telif Hakkı (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods'un kodu ve arayüzü yazarın kendi eseridir. Bu değiştirilmiş sürüm, wair-pods, Yurcek tarafından sürdürülür.",
+    "legal.licenseBody": "wair-pods, GNU General Public License sürüm 3 kapsamında özgür bir yazılımdır. Telif Hakkı (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods'un kodu ve arayüzü yazarın kendi eseridir. Bu değiştirilmiş sürüm, wair-pods, Yurcek tarafından sürdürülür. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Lisans",
     "legal.warrantyTitle": "Garanti yok",
     "legal.warrantyBody": "super-airpods, yasaların izin verdiği ölçüde, hiçbir garanti olmaksızın \"olduğu gibi\" sunulur. super-airpods'u kullanmanın riski size aittir. Yazar, herhangi bir hasar veya kayıptan sorumlu değildir.",

@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpodsin mukana toimitettavat kohinanvaimennusmallit ja -kirjastot kuuluvat tekijöilleen, ja niitä käytetään niiden lisenssien mukaisesti. super-airpods ei vaadi niihin omistusoikeutta.",
     "legal.openNotices": "Kolmansien osapuolten ilmoitukset",
     "legal.licenseTitle": "Lisenssi",
-    "legal.licenseBody": "wair-pods on vapaa ohjelmisto, jota jaetaan GNU General Public License -lisenssin version 3 ehdoin. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPodsin koodi ja käyttöliittymä ovat tekijän työtä. Tämän muokatun version, wair-pods, ylläpitäjä on Yurcek.",
+    "legal.licenseBody": "wair-pods on vapaa ohjelmisto, jota jaetaan GNU General Public License -lisenssin version 3 ehdoin. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPodsin koodi ja käyttöliittymä ovat tekijän työtä. Tämän muokatun version, wair-pods, ylläpitäjä on Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Lisenssi",
     "legal.warrantyTitle": "Ei takuuta",
     "legal.warrantyBody": "super-airpods toimitetaan sellaisenaan ilman minkäänlaista takuuta lain sallimissa rajoissa. Käytät sitä omalla vastuullasi. Tekijä ei vastaa mistään vahingoista tai menetyksistä.",

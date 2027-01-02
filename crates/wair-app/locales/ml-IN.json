@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpods-നൊപ്പം വരുന്ന നോയ്സ് കുറയ്ക്കൽ മോഡലുകളും ലൈബ്രറികളും അവയുടെ രചയിതാക്കളുടേതാണ്, അവരുടെ ലൈസൻസുകൾക്ക് കീഴിലാണ് അവ ഉപയോഗിക്കുന്നത്. അവയുടെ ഉടമസ്ഥാവകാശം super-airpods അവകാശപ്പെടുന്നില്ല.",
     "legal.openNotices": "മൂന്നാം കക്ഷി അറിയിപ്പുകൾ",
     "legal.licenseTitle": "ലൈസൻസ്",
-    "legal.licenseBody": "GNU General Public License പതിപ്പ് 3-ന് കീഴിലുള്ള ഒരു സ്വതന്ത്ര സോഫ്റ്റ്‌വെയറാണ് wair-pods. പകർപ്പവകാശം (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods-ന്റെ കോഡും ഇന്റർഫേസും രചയിതാവിന്റെ സൃഷ്ടിയാണ്. ഈ പരിഷ്കരിച്ച പതിപ്പായ wair-pods പരിപാലിക്കുന്നത് Yurcek ആണ്.",
+    "legal.licenseBody": "GNU General Public License പതിപ്പ് 3-ന് കീഴിലുള്ള ഒരു സ്വതന്ത്ര സോഫ്റ്റ്‌വെയറാണ് wair-pods. പകർപ്പവകാശം (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods-ന്റെ കോഡും ഇന്റർഫേസും രചയിതാവിന്റെ സൃഷ്ടിയാണ്. ഈ പരിഷ്കരിച്ച പതിപ്പായ wair-pods പരിപാലിക്കുന്നത് Yurcek ആണ്. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "ലൈസൻസ്",
     "legal.warrantyTitle": "വാറന്റിയില്ല",
     "legal.warrantyBody": "നിയമം അനുവദിക്കുന്ന പരിധി വരെ, ഒരു വാറന്റിയുമില്ലാതെ, super-airpods ഉള്ളതുപോലെ നൽകുന്നു. ഇത് ഉപയോഗിക്കുന്നത് നിങ്ങളുടെ സ്വന്തം റിസ്കിലാണ്. ഏതെങ്കിലും കേടുപാടിനോ നഷ്ടത്തിനോ രചയിതാവ് ഉത്തരവാദിയല്ല.",

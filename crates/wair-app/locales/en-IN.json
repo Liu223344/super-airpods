@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "The noise-reduction models and libraries super-airpods ships belong to their authors and are used under their licences. super-airpods claims no ownership of them.",
     "legal.openNotices": "Third-party notices",
     "legal.licenseTitle": "Licence",
-    "legal.licenseBody": "wair-pods is free software under the GNU General Public License, version 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. The WPods code and interface are the author's work. This modified version, wair-pods, is maintained by Yurcek.",
+    "legal.licenseBody": "wair-pods is free software under the GNU General Public License, version 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. The WPods code and interface are the author's work. This modified version, wair-pods, is maintained by Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Licence",
     "legal.warrantyTitle": "No warranty",
     "legal.warrantyBody": "super-airpods is provided as is, without any warranty, to the extent the law allows. You use it at your own risk. The author isn't liable for any damage or loss.",

@@ -8,9 +8,13 @@
 
 **Open your AirPods case to check the batteries. Click the Windows tray icon to change volume or noise control.**
 
-[Download for Windows](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe) · [Release notes](https://github.com/Liu223344/super-airpods/releases/latest) · [Report an issue](https://github.com/Liu223344/super-airpods/issues/new)
+[Download for Windows](https://github.com/Liu223344/super-airpods/releases/download/0.6.1/super-airpods.exe) · [Release notes](https://github.com/Liu223344/super-airpods/releases/latest) · [Report an issue](https://github.com/Liu223344/super-airpods/issues/new)
 
-Windows 10 version 2004 or later / Windows 11 · x64 · GPL-3.0
+Windows 10 version 2004 or later / Windows 11 · x64 · [GPL-3.0-only](LICENSE)
+
+Since 2026-12-26 Liu223344 and contributors have independently modified [Yurcek/wair-pods v0.5.4](https://github.com/Yurcek/wair-pods/tree/v0.5.4), derived from [WPods](https://github.com/FPNDev/wpods) by fpndev.
+
+[Source for 0.6.1](https://github.com/Liu223344/super-airpods/tree/0.6.1) · [Dependency sources and build instructions](SOURCES.md)
 
 </div>
 
@@ -77,13 +81,13 @@ Open **Battery details** and choose an earbud or the case. Switch between one ho
 
 ## Installation
 
-1. Download [super-airpods.exe](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe). It includes the app, service and USBip components. The installer is unsigned. Check the source and hash below.
+1. Download [super-airpods.exe](https://github.com/Liu223344/super-airpods/releases/download/0.6.1/super-airpods.exe). It includes the app, service and USBip components. The installer is unsigned. Check the source and hash below.
 2. Run the installer as administrator. It upgrades existing installations in place. Restart if prompted.
 3. Read the welcome screen and pair your AirPods in Windows Bluetooth settings.
 4. Right-click the tray icon and open **Settings → Windows settings**. Enable the case popup. For manual connection, turn off automatic connection on case open.
 
 <details>
-<summary>Verify the 0.6.0 installer</summary>
+<summary>Verify the 0.6.1 installer</summary>
 
 Run this in PowerShell from the download folder.
 
@@ -94,7 +98,7 @@ Get-FileHash .\super-airpods.exe -Algorithm SHA256
 The expected SHA-256 for both installer names is
 
 ```text
-dc16ed0b0b7f46f102563e29e5a5774dd297e74f81313d29ad4d2392776a95c3
+ddbb522da85eafe8f3f99fc005e4e52d589c84c768a1b4d4720837165507fe67
 ```
 
 </details>
@@ -105,7 +109,7 @@ Versions 0.5.5 and later check [this repository](https://github.com/Liu223344/su
 
 Since 0.5.8, you can cancel a download by clicking the progress ring. **Installation starts only when you click Install.** Restarting Windows or dismissing the prompt will not install the update. Bluetooth briefly disconnects during installation, so finish calls or games first.
 
-The 0.6.0 release includes an identical copy named `wair-pods-Setup.exe` for older updaters. Download just one file.
+The 0.6.1 release includes an identical copy named `wair-pods-Setup.exe` for older updaters. Download just one file.
 
 ## More controls
 
@@ -193,7 +197,7 @@ Packaging requires Inno Setup 6 (e.g. 6.7.3) or 7. The repository [includes the 
 ```powershell
 git clone https://github.com/Liu223344/super-airpods.git
 Set-Location super-airpods
-git switch --detach 0.6.0
+git switch --detach 0.6.1
 cargo build --locked
 cargo test --locked
 .\build.ps1

@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "Τα μοντέλα μείωσης θορύβου και οι βιβλιοθήκες που περιλαμβάνει το super-airpods ανήκουν στους δημιουργούς τους και χρησιμοποιούνται σύμφωνα με τις άδειές τους. Το super-airpods δεν διεκδικεί καμία κυριότητα επ' αυτών.",
     "legal.openNotices": "Σημειώσεις τρίτων",
     "legal.licenseTitle": "Άδεια χρήσης",
-    "legal.licenseBody": "Το wair-pods είναι ελεύθερο λογισμικό υπό την άδεια GNU General Public License, έκδοση 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Ο κώδικας και η διεπαφή του WPods είναι έργο του δημιουργού. Αυτή η τροποποιημένη έκδοση, το wair-pods, συντηρείται από Yurcek.",
+    "legal.licenseBody": "Το wair-pods είναι ελεύθερο λογισμικό υπό την άδεια GNU General Public License, έκδοση 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Ο κώδικας και η διεπαφή του WPods είναι έργο του δημιουργού. Αυτή η τροποποιημένη έκδοση, το wair-pods, συντηρείται από Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Άδεια χρήσης",
     "legal.warrantyTitle": "Καμία εγγύηση",
     "legal.warrantyBody": "Το super-airpods παρέχεται «ως έχει», χωρίς καμία εγγύηση, στο βαθμό που επιτρέπει ο νόμος. Το χρησιμοποιείτε με δική σας ευθύνη. Ο δημιουργός δεν φέρει ευθύνη για οποιαδήποτε ζημιά ή απώλεια.",

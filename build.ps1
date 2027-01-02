@@ -134,6 +134,7 @@ foreach ($file in $staged) {
 # Opened from the app's legal page.
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $publish 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD-PARTY-NOTICES.txt') $publish
+Copy-Item (Join-Path $root 'SOURCES.md') $publish
 
 $locales = Join-Path $root 'crates\wair-app\locales'
 New-Item -ItemType Directory (Join-Path $publish 'locales') | Out-Null

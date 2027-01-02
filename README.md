@@ -8,9 +8,13 @@
 
 **在 Windows 上开盒看电量，点一下托盘就能调音量、切换降噪。**
 
-[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
+[下载安装包](https://github.com/Liu223344/super-airpods/releases/download/0.6.1/super-airpods.exe) · [版本说明与校验值](https://github.com/Liu223344/super-airpods/releases/latest) · [反馈问题](https://github.com/Liu223344/super-airpods/issues/new)
 
-Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
+Windows 10 2004 及以上版本 / Windows 11 · x64 · [GPL-3.0-only](LICENSE)
+
+自 2026-12-26 起，Liu223344 和贡献者在 [Yurcek/wair-pods v0.5.4](https://github.com/Yurcek/wair-pods/tree/v0.5.4) 基础上独立修改和维护本项目。上游源自 fpndev 的 [WPods](https://github.com/FPNDev/wpods)。
+
+[0.6.1 对应源码](https://github.com/Liu223344/super-airpods/tree/0.6.1) · [第三方源码和构建说明](SOURCES.md)
 
 </div>
 
@@ -54,7 +58,7 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 
 ## 首次安装
 
-1. 下载 [super-airpods.exe](https://github.com/Liu223344/super-airpods/releases/download/0.6.0/super-airpods.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
+1. 下载 [super-airpods.exe](https://github.com/Liu223344/super-airpods/releases/download/0.6.1/super-airpods.exe)。这是完整安装包，无需预装 WPods 或下载源码。安装包未签名，请核对下载来源及下方校验值。
 2. 使用管理员权限运行安装向导。super-airpods 沿用旧版的安装标识，会覆盖已有版本。0.5.4 或更早的版本仍检查原项目，请手动下载并安装新版。
 3. 按向导完成安装，如提示重启请重启。首次打开时阅读欢迎页，在 Windows 蓝牙设置中配对 AirPods。
 4. 右键托盘图标进入「设置」，在 Windows 设置页找到「AirPods 充电盒弹窗」和「打开充电盒时连接」。想手动决定何时连接，就关闭后者并从弹窗点「连接」。
@@ -68,10 +72,10 @@ Windows 10 2004 及以上版本 / Windows 11 · x64 · GPL-3.0
 Get-FileHash .\super-airpods.exe -Algorithm SHA256
 ```
 
-`0.6.0` 的校验值为
+`0.6.1` 的校验值为
 
 ```text
-dc16ed0b0b7f46f102563e29e5a5774dd297e74f81313d29ad4d2392776a95c3
+ddbb522da85eafe8f3f99fc005e4e52d589c84c768a1b4d4720837165507fe67
 ```
 
 </details>
@@ -203,10 +207,10 @@ cargo test --locked
 .\build.ps1
 ```
 
-复现 0.6.0 时，请在构建前切换到标签 `0.6.0`。主安装包为 `dist\super-airpods.exe`。
+复现 0.6.1 时，请在构建前切换到标签 `0.6.1`。主安装包为 `dist\super-airpods.exe`。
 
 ## 项目来源与许可
 
-super-airpods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md#credits-and-license)。本仓库独立维护，0.6.0 同时提供内容相同的 `wair-pods-Setup.exe` 供旧版自动更新。
+super-airpods 由 [Liu223344](https://github.com/Liu223344) 基于 [Yurcek/wair-pods](https://github.com/Yurcek/wair-pods) v0.5.4 定制，主要改动集中在托盘交互、弹窗动画和手动连接流程。感谢原作者及[各位贡献者](README.en.md#credits-and-license)。本仓库独立维护，0.6.1 同时提供内容相同的 `wair-pods-Setup.exe` 供旧版自动更新。
 
 项目按 [GPL-3.0](LICENSE) 发布，第三方组件及许可见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。本项目与 Apple Inc. 无隶属关系，未获其赞助或认可。AirPods 等商标归各自权利人所有。

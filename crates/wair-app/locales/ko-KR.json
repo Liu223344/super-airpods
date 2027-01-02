@@ -90,7 +90,7 @@
     "legal.thirdPartyBody": "super-airpods에 포함된 소음 감소 모델과 라이브러리는 각 저작자의 소유이며, 해당 라이선스에 따라 사용됩니다. super-airpods은 이에 대한 소유권을 주장하지 않습니다.",
     "legal.openNotices": "타사 고지 사항",
     "legal.licenseTitle": "라이선스",
-    "legal.licenseBody": "wair-pods은 GNU General Public License 버전 3에 따른 자유 소프트웨어입니다. 저작권 (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods의 코드 및 인터페이스는 저작자의 저작물입니다. 이 수정 버전 wair-pods는 Yurcek이 관리합니다. super-airpods는 Yurcek의 wair-pods를 기반으로 하며 Liu223344가 관리합니다.",
+    "legal.licenseBody": "2026-12-26부터 Liu223344와 기여자들은 wair-pods v0.5.4를 수정하여 super-airpods를 개발하고 있습니다. WPods Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. wair-pods (C) 2026 Yurcek. super-airpods (C) 2026-2027 Liu223344 & contributors. GNU GPL 제3판(GPL-3.0-only)에 따라 super-airpods를 실행, 복사, 수정 및 재배포할 수 있습니다. 전문은 LICENSE.txt를 참조하세요. 이 약관은 GPL이 부여한 권리를 제한하지 않습니다. 버전별 소스 코드 https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "라이선스",
     "legal.warrantyTitle": "보증 없음",
     "legal.warrantyBody": "super-airpods은 법률이 허용하는 범위 내에서 어떠한 보증도 없이 \"있는 그대로\" 제공됩니다. super-airpods 사용에 따른 위험은 사용자 본인이 부담합니다. 저작자는 어떠한 손해나 손실에 대해서도 책임지지 않습니다.",

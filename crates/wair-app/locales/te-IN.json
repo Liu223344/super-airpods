@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpodsతో పాటు అందించే నాయిస్ తగ్గింపు మోడల్‌లు, లైబ్రరీలు వాటి రచయితలకు చెందినవి, వాటి లైసెన్స్‌ల ప్రకారం ఉపయోగించబడుతున్నాయి. super-airpods వాటిపై ఎటువంటి యాజమాన్యాన్ని క్లెయిమ్ చేయదు.",
     "legal.openNotices": "థర్డ్-పార్టీ నోటీసులు",
     "legal.licenseTitle": "లైసెన్స్",
-    "legal.licenseBody": "wair-pods అనేది GNU General Public License, వెర్షన్ 3 కింద ఉచిత సాఫ్ట్‌వేర్. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods కోడ్, ఇంటర్‌ఫేస్ రచయిత రూపొందించినవి. ఈ సవరించిన వెర్షన్ wair-pods‌ను Yurcek నిర్వహిస్తున్నారు.",
+    "legal.licenseBody": "wair-pods అనేది GNU General Public License, వెర్షన్ 3 కింద ఉచిత సాఫ్ట్‌వేర్. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods కోడ్, ఇంటర్‌ఫేస్ రచయిత రూపొందించినవి. ఈ సవరించిన వెర్షన్ wair-pods‌ను Yurcek నిర్వహిస్తున్నారు. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "లైసెన్స్",
     "legal.warrantyTitle": "వారంటీ లేదు",
     "legal.warrantyBody": "చట్టం అనుమతించినంత వరకు, super-airpods ఎటువంటి వారంటీ లేకుండా ఉన్నది ఉన్నట్లుగా అందించబడుతుంది. దీన్ని మీరు మీ స్వంత రిస్క్‌పై ఉపయోగిస్తారు. ఏదైనా నష్టానికి లేదా హానికి రచయిత బాధ్యత వహించరు.",

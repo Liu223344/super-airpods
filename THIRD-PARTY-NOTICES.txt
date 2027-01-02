@@ -1,7 +1,11 @@
-WPods third-party notices
+super-airpods third-party notices
 
-WPods ships the third-party components listed below. Each component belongs to its authors and is used under its
-own license. WPods claims no ownership of them. The license texts these components require follow the list.
+WPods Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. wair-pods (C) 2026 Yurcek. super-airpods (C) 2026-2027 Liu223344 & contributors.
+Modified from wair-pods v0.5.4 since 2026-12-26 by Liu223344 and contributors.
+GNU GPL version 3 only. See LICENSE.txt and SOURCES.md for versioned sources.
+
+super-airpods ships the third-party components listed below. Each component belongs to its authors and is used under its
+own license. super-airpods claims no ownership of them. The license texts these components require follow the list.
 
 WPods itself is licensed under the GNU General Public License, version 3 (see LICENSE.txt).
 
@@ -18,6 +22,7 @@ OpenAL Soft 1.25.2
   Copyright: Chris Robinson and the OpenAL Soft contributors
   License:   GNU Library General Public License v2 (OpenAL-COPYING.txt), PFFFT (OpenAL-LICENSE-pffft.txt)
   Source:    https://github.com/kcat/openal-soft/tree/1.25.2 (including build instructions)
+  Relinking: You may replace soft_oal.dll with a compatible build and debug your changes.
   Data:      Default HRTF based on MIT KEMAR measurements, http://sound.media.mit.edu/resources/KEMAR.html
 
 LibrePods (AirPods tracking commands and packet recognition adapted to Rust, orientation reference)
@@ -31,9 +36,9 @@ FFmpeg 7.1.5
   Copyright: Copyright (c) the FFmpeg developers (https://ffmpeg.org)
   License:   GNU Lesser General Public License, version 2.1 or later (text below)
   Source:    https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz, built unmodified by native\build-ffmpeg.ps1 in the
-             WPods source repository (LGPL build: no --enable-gpl, no --enable-nonfree)
-  Relinking: WPods loads these DLLs dynamically. You may replace them with your own build of FFmpeg, and you may
-             modify and reverse-engineer WPods as far as needed to do so and to debug such changes.
+             super-airpods source repository (LGPL build: no --enable-gpl, no --enable-nonfree)
+  Relinking: super-airpods loads these DLLs dynamically. You may replace them with your own build of FFmpeg, and you may
+             modify and reverse-engineer super-airpods as far as needed to do so and to debug such changes.
 RNNoise 0.2 (with its built-in model)
   Files:     rnnoise.dll
   Copyright: Copyright (c) 2007-2017, 2024 Jean-Marc Valin
@@ -99,7 +104,7 @@ NSNet2 (Microsoft DNS-Challenge), commit 5582dcf5ba43155621de72a035eb54a7d233af1
              https://creativecommons.org/licenses/by/4.0/
              Code: MIT License (same Microsoft MIT text as [38] under "DeepFilterNet Rust crates")
   Modified:  Yes. WPods changed the model graph so the GRU states are graph inputs and outputs
-             (native\export\export_nsnet2.py in the WPods source repository). The weights are unchanged.
+             (native\export\export_nsnet2.py in the super-airpods source repository). The weights are unchanged.
 
 usbip-win2 (Vadym Hrynchyshyn)
   Files:     usbip-win2 USB/IP client drivers (Microsoft-signed), installed silently by Setup

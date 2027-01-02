@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpods உடன் வழங்கப்படும் இரைச்சல் குறைப்பு மாடல்களும் நூலகங்களும் அவற்றின் படைப்பாளர்களுக்குச் சொந்தமானவை, அவற்றின் உரிமங்களின் கீழ் பயன்படுத்தப்படுகின்றன. அவற்றின் மீது super-airpods எந்த உடைமை உரிமையையும் கோரவில்லை.",
     "legal.openNotices": "மூன்றாம் தரப்பு அறிவிப்புகள்",
     "legal.licenseTitle": "உரிமம்",
-    "legal.licenseBody": "wair-pods என்பது GNU General Public License, பதிப்பு 3இன் கீழ் வழங்கப்படும் கட்டற்ற மென்பொருள். பதிப்புரிமை (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods குறியீடு, இடைமுகம் ஆகியவை ஆசிரியரின் படைப்பு. இந்த மாற்றியமைக்கப்பட்ட பதிப்பு wair-pods; பராமரிப்பாளர் Yurcek.",
+    "legal.licenseBody": "wair-pods என்பது GNU General Public License, பதிப்பு 3இன் கீழ் வழங்கப்படும் கட்டற்ற மென்பொருள். பதிப்புரிமை (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods குறியீடு, இடைமுகம் ஆகியவை ஆசிரியரின் படைப்பு. இந்த மாற்றியமைக்கப்பட்ட பதிப்பு wair-pods; பராமரிப்பாளர் Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "உரிமம்",
     "legal.warrantyTitle": "உத்தரவாதம் இல்லை",
     "legal.warrantyBody": "சட்டம் அனுமதிக்கும் அளவிற்கு, super-airpods எந்த உத்தரவாதமும் இன்றி, உள்ளது உள்ளபடியே வழங்கப்படுகிறது. அதை உங்கள் சொந்தப் பொறுப்பில் பயன்படுத்துகிறீர்கள். எந்தச் சேதம் அல்லது இழப்புக்கும் ஆசிரியர் பொறுப்பல்ல.",

@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "De brusreduceringsmodeller och bibliotek som följer med super-airpods tillhör sina upphovspersoner och används enligt deras licenser. super-airpods gör inte anspråk på äganderätten till dem.",
     "legal.openNotices": "Meddelanden om tredje part",
     "legal.licenseTitle": "Licens",
-    "legal.licenseBody": "wair-pods är fri programvara under GNU General Public License, version 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Koden och gränssnittet i WPods är upphovspersonens verk. Den här ändrade versionen, wair-pods, underhålls av Yurcek.",
+    "legal.licenseBody": "wair-pods är fri programvara under GNU General Public License, version 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Koden och gränssnittet i WPods är upphovspersonens verk. Den här ändrade versionen, wair-pods, underhålls av Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Licens",
     "legal.warrantyTitle": "Ingen garanti",
     "legal.warrantyBody": "super-airpods tillhandahålls i befintligt skick, utan någon garanti, i den utsträckning lagen tillåter. Du använder appen på egen risk. Upphovspersonen ansvarar inte för någon skada eller förlust.",

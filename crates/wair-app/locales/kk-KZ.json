@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpods құрамындағы шуды азайту модельдері мен кітапханалар өз авторларына тиесілі және олардың лицензиялары бойынша пайдаланылады. super-airpods оларға меншік құқығын талап етпейді.",
     "legal.openNotices": "Үшінші тарап ескертпелері",
     "legal.licenseTitle": "Лицензия",
-    "legal.licenseBody": "wair-pods GNU General Public License, 3-нұсқасы бойынша таратылатын еркін бағдарламалық құрал болып табылады. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods коды мен интерфейсі автордың туындысы болып табылады. Бұл өзгертілген нұсқаны, wair-pods, Yurcek жүргізеді.",
+    "legal.licenseBody": "wair-pods GNU General Public License, 3-нұсқасы бойынша таратылатын еркін бағдарламалық құрал болып табылады. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. WPods коды мен интерфейсі автордың туындысы болып табылады. Бұл өзгертілген нұсқаны, wair-pods, Yurcek жүргізеді. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Лицензия",
     "legal.warrantyTitle": "Кепілдік жоқ",
     "legal.warrantyBody": "super-airpods заң рұқсат ететін шекте ешқандай кепілдіксіз, «бар күйінде» беріледі. Оны өз тәуекеліңізбен пайдаланасыз. Автор кез келген зақым немесе шығын үшін жауап бермейді.",

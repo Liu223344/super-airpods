@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '[0-9]*.[0-9]*.[0-9]*'
 
 permissions:
   contents: write
@@ -18,8 +19,8 @@ jobs:
         shell: pwsh
         run: |
           $version = (Select-String -Path build.ps1 -Pattern "^\`$Version = '([^']+)'").Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF_NAME -ne "v$version") {
-            throw "Tag $env:GITHUB_REF_NAME does not match build.ps1 version $version (expected v$version)"
+          if ($env:GITHUB_REF_NAME -cnotin @($version, "v$version")) {
+            throw "Tag $env:GITHUB_REF_NAME does not match build.ps1 version $version (expected $version or v$version)"
           }
 
       - name: Build
@@ -31,7 +32,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/super-airpods.exe dist/wair-pods-Setup.exe --draft --title $env:GITHUB_REF_NAME --notes ''
+          $assets = ./tools/release-sources.ps1 -Revision HEAD
+          $notes = $assets | Where-Object { (Split-Path $_ -Leaf) -eq "SOURCE-INFO.md" }
+          gh release create $env:GITHUB_REF_NAME dist/super-airpods.exe dist/wair-pods-Setup.exe @assets --verify-tag --draft --title $env:GITHUB_REF_NAME --notes-file "$notes"
           if ($LASTEXITCODE -ne 0) {
             throw "gh release create failed ($LASTEXITCODE)"
           }

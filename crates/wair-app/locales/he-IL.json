@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "המודלים והספריות להפחתת רעשים ש-super-airpods כולל שייכים ליוצריהם, והשימוש בהם נעשה בהתאם לרישיונות שלהם. super-airpods אינו טוען לבעלות עליהם.",
     "legal.openNotices": "הודעות של צד שלישי",
     "legal.licenseTitle": "רישיון",
-    "legal.licenseBody": "wair-pods הוא תוכנה חופשית לפי GNU General Public License, גרסה 3. זכויות יוצרים (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. הקוד והממשק של WPods הם יצירתו של המחבר. הגרסה המותאמת הזו, wair-pods, מתוחזקת על ידי Yurcek.",
+    "legal.licenseBody": "wair-pods הוא תוכנה חופשית לפי GNU General Public License, גרסה 3. זכויות יוצרים (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. הקוד והממשק של WPods הם יצירתו של המחבר. הגרסה המותאמת הזו, wair-pods, מתוחזקת על ידי Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "רישיון",
     "legal.warrantyTitle": "ללא אחריות",
     "legal.warrantyBody": "super-airpods מסופק ״כמות שהוא״, ללא אחריות מכל סוג, במידה שהחוק מתיר. השימוש בו הוא על אחריותך. המחבר אינו אחראי לכל נזק או אובדן.",

@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "super-airpods 隨附的降噪模型和程式庫屬於其各自的作者，並按其授權條款使用。super-airpods 並不聲稱擁有其所有權。",
     "legal.openNotices": "第三方聲明",
     "legal.licenseTitle": "授權",
-    "legal.licenseBody": "wair-pods 是根據 GNU General Public License 第 3 版發佈的自由軟件。版權所有 (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>。WPods 的程式碼和介面均為作者的作品。此修改版 wair-pods 由 Yurcek 維護。",
+    "legal.licenseBody": "wair-pods 是根據 GNU General Public License 第 3 版發佈的自由軟件。版權所有 (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>。WPods 的程式碼和介面均為作者的作品。此修改版 wair-pods 由 Yurcek 維護。 super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "授權條款",
     "legal.warrantyTitle": "不提供保證",
     "legal.warrantyBody": "在法律允許的範圍內，super-airpods 按「現狀」提供，不附帶任何保證。使用 super-airpods 的風險由你自行承擔。作者對任何損害或損失概不負責。",

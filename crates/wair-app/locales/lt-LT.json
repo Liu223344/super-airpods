@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "Su „super-airpods“ pateikiami triukšmo mažinimo modeliai ir bibliotekos priklauso jų autoriams ir naudojami pagal jų licencijas. „super-airpods“ nereiškia į juos jokių nuosavybės teisių.",
     "legal.openNotices": "Trečiųjų šalių pranešimai",
     "legal.licenseTitle": "Licencija",
-    "legal.licenseBody": "„wair-pods“ yra laisvoji programinė įranga, platinama pagal GNU General Public License 3 versiją. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. „WPods“ kodas ir sąsaja yra autoriaus darbas. Šią pakeistą versiją, wair-pods, prižiūri Yurcek.",
+    "legal.licenseBody": "„wair-pods“ yra laisvoji programinė įranga, platinama pagal GNU General Public License 3 versiją. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. „WPods“ kodas ir sąsaja yra autoriaus darbas. Šią pakeistą versiją, wair-pods, prižiūri Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Licencija",
     "legal.warrantyTitle": "Jokių garantijų",
     "legal.warrantyBody": "„super-airpods“ teikiamas toks, koks yra, be jokių garantijų, kiek tai leidžia įstatymai. Jį naudojate savo rizika. Autorius neatsako už jokią žalą ar nuostolius.",

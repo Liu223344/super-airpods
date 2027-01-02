@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "Các mô hình và thư viện giảm tiếng ồn đi kèm super-airpods thuộc về tác giả của chúng và được sử dụng theo giấy phép của họ. super-airpods không tuyên bố quyền sở hữu đối với chúng.",
     "legal.openNotices": "Thông báo của bên thứ ba",
     "legal.licenseTitle": "Giấy phép",
-    "legal.licenseBody": "wair-pods là phần mềm tự do, được phát hành theo GNU General Public License, phiên bản 3. Bản quyền (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Mã nguồn và giao diện của WPods là sản phẩm của tác giả. Phiên bản sửa đổi này, wair-pods, do Yurcek duy trì.",
+    "legal.licenseBody": "wair-pods là phần mềm tự do, được phát hành theo GNU General Public License, phiên bản 3. Bản quyền (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. Mã nguồn và giao diện của WPods là sản phẩm của tác giả. Phiên bản sửa đổi này, wair-pods, do Yurcek duy trì. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Giấy phép",
     "legal.warrantyTitle": "Không bảo đảm",
     "legal.warrantyBody": "super-airpods được cung cấp theo hiện trạng, không kèm bất kỳ bảo đảm nào, trong phạm vi pháp luật cho phép. Bạn tự chịu rủi ro khi sử dụng ứng dụng. Tác giả không chịu trách nhiệm về bất kỳ thiệt hại hay mất mát nào.",

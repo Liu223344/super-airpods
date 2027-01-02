@@ -51,7 +51,7 @@
     "legal.thirdPartyBody": "Els models de reducció de soroll i les biblioteques que inclou super-airpods pertanyen als seus autors i es fan servir d'acord amb les seves llicències. super-airpods no en reclama la propietat.",
     "legal.openNotices": "Avisos de tercers",
     "legal.licenseTitle": "Llicència",
-    "legal.licenseBody": "wair-pods és programari lliure sota la GNU General Public License, versió 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. El codi i la interfície de WPods són obra de l'autor. Aquesta versió modificada, wair-pods, la manté Yurcek.",
+    "legal.licenseBody": "wair-pods és programari lliure sota la GNU General Public License, versió 3. Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>. El codi i la interfície de WPods són obra de l'autor. Aquesta versió modificada, wair-pods, la manté Yurcek. super-airpods (GPL-3.0-only) — modified from wair-pods v0.5.4 by Liu223344 and contributors since 2026-12-26. https://github.com/Liu223344/super-airpods/releases",
     "legal.openLicense": "Llicència",
     "legal.warrantyTitle": "Sense garantia",
     "legal.warrantyBody": "super-airpods es proporciona tal com està, sense cap garantia, en la mesura que ho permeti la llei. L'utilitzes sota la teva responsabilitat. L'autor no es fa responsable de cap dany ni pèrdua.",
