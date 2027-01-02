@@ -94,6 +94,17 @@ fn handle(core: &Arc<Core>, snap: &Snapshot, request: Request) -> Reply {
             core.disconnect(address);
             Ok(json!({"requested": "disconnect", "address": mac::format(address)}))
         }
+        Request::SetSpatialMode { mode } => {
+            let address = snap.attached.ok_or("cli.err.notConnected")?;
+            if !core.session().is_some_and(|session| session.address() == address) {
+                return Err("cli.err.noSession".into());
+            }
+            // The worker confirms tracking asynchronously. Status reports the confirmed mode.
+            if !core.set_spatial_mode(address, mode) {
+                return Err("toast.spatialModeFailed".into());
+            }
+            Ok(json!({"requested": "setSpatialMode", "mode": mode, "address": mac::format(address)}))
+        }
         Request::SetListeningMode { mode } => {
             if snap.limited() {
                 return Err("osd.limited".into());
@@ -130,7 +141,18 @@ mod tests {
         assert_eq!(battery["battery"]["left"], 85);
         assert_eq!(battery["charging"]["case"], true);
         assert!(battery.get("heartRate").is_none());
-        assert_eq!(status(&snap, false)["listeningMode"], "adaptive");
+        assert!(battery.get("spatialMode").is_none());
+        let live = snap.live.as_mut().unwrap();
+        live.spatial_mode = wair_core::device::SpatialMode::Fixed;
+        live.tracking_starting = true;
+        live.head_pose = None;
+        live.spatial_status = wair_audio::mixer::SpatialStatus::Active;
+        let state = status(&snap, false);
+        assert_eq!(state["listeningMode"], "adaptive");
+        assert_eq!(state["spatialMode"], "fixed");
+        assert_eq!(state["spatialStarting"], true);
+        assert_eq!(state["spatialTrackingLive"], false);
+        assert_eq!(state["spatialMixerActive"], true);
         snap.attached = None;
         assert_eq!(status(&snap, true)["connected"], false);
         assert!(status(&snap, true).get("battery").is_none());

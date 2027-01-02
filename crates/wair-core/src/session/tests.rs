@@ -157,6 +157,59 @@ impl Rig {
 }
 
 #[test]
+fn tracking_can_be_cancelled_while_starting() {
+    let rig = Rig::start(airpods(), FakeStore::with("A3048", |_| {}));
+    rig.attached();
+    assert!(!rig.session.set_head_tracking(true, || {
+        assert!(rig.session.tracking_starting());
+        rig.session.cancel_tracking_start();
+    }));
+    assert!(!rig.session.tracking_starting());
+    assert!(!rig.pair.written().contains(&aap::ALT_TRACKING_START.to_vec()));
+}
+
+#[test]
+fn tracking_timeout_cleans_up_both_streams_and_ignores_old_pose() {
+    let rig = Rig::start(airpods(), FakeStore::with("A3048", |_| {}));
+    rig.attached();
+    rig.session.state().head_pose = Some(Default::default());
+    assert!(!rig.session.set_head_tracking(true, || {}));
+    assert!(rig.session.state().head_pose.is_none());
+    assert!(!rig.session.tracking_stop_pending());
+    assert!(rig.pair.written().ends_with(&[
+        aap::ALT_TRACKING_START.to_vec(), aap::ALT_TRACKING_STOP.to_vec(),
+        aap::HEAD_TRACKING_START.to_vec(), aap::HEAD_TRACKING_STOP.to_vec(),
+    ]));
+}
+
+#[test]
+fn tracking_requires_a_new_frame_and_stops_the_matching_stream() {
+    for alternate in [true, false] {
+        let reply = airpods();
+        let pair = Box::new(move |packet: &[u8]| {
+            if (alternate && packet == aap::ALT_TRACKING_START) || (!alternate && packet == aap::HEAD_TRACKING_START) {
+                let mut frame = vec![0; 80];
+                frame[..10].copy_from_slice(&aap::HEAD_TRACKING_START[..10]);
+                frame[10] = 0x44;
+                return vec![data(&frame)];
+            }
+            reply(packet)
+        });
+        let rig = Rig::start(pair, FakeStore::with("A3048", |_| {}));
+        rig.attached();
+        assert!(rig.session.set_head_tracking(true, || {}));
+        assert!(rig.session.state().head_pose.is_some());
+        assert!(rig.session.fresh_head_pose().is_some());
+        lock(&rig.session.inner.signals).last_pose.as_mut().unwrap().0 -= Duration::from_secs(3);
+        assert!(rig.session.fresh_head_pose().is_none());
+        assert!(rig.session.set_head_tracking(false, || {}));
+        let stop: &[u8] = if alternate { &aap::ALT_TRACKING_STOP } else { &aap::HEAD_TRACKING_STOP };
+        assert_eq!(rig.pair.written().last().unwrap(), stop);
+        assert!(rig.session.state().head_pose.is_none());
+    }
+}
+
+#[test]
 fn attaches_and_writes_the_stored_settings() {
     let store = FakeStore::with("A3048", |s| {
         s.ear_detection = Some(false);

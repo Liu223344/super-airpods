@@ -15,9 +15,10 @@
 
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use wair_audio::codec::voice_encoder::{self, OpenLoopback};
 use wair_audio::media::ducker::ConversationDucker;
@@ -42,7 +43,6 @@ enum Feed {
     /// An event of the attached session that ear pause, ducking or the mic pipeline reads.
     Changed(u64, Change),
     SpatialPose(u64),
-    SpatialMode(Arc<Session>, SpatialMode),
     PairsChanged,
     /// Windows refreshed the endpoints or the attached pair gained/lost its virtual mic.
     InputsChanged,
@@ -191,6 +191,7 @@ pub struct Media {
     mic_loading: Arc<Mutex<MicLoading>>,
     tx: Sender<Feed>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    modes: Sender<(Arc<Session>, SpatialMode)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -221,7 +222,24 @@ impl Media {
                 core.toast_attached(Toast::LowLatencyFailed);
             }
         });
+        // Waiting for the first motion frame must never stall playback or pose refreshes.
+        let (modes, requests) = mpsc::channel::<(Arc<Session>, SpatialMode)>();
+        if let Err(e) = thread::Builder::new().name("spatial-control".into()).spawn(move || {
+            while let Ok((mut session, mut mode)) = requests.recv() {
+                // Only the latest selection matters after a slow Bluetooth transaction.
+                while let Ok(latest) = requests.try_recv() {
+                    (session, mode) = latest;
+                }
+                let Some(core) = backend::get() else { continue };
+                if core.session().is_some_and(|s| Arc::ptr_eq(&s, &session)) {
+                    core.apply_spatial_mode(&session, mode);
+                }
+            }
+        }) {
+            log::error!("spatial control: {e}");
+        }
         let media = Arc::new(Self {
+            modes,
             mixer,
             mic,
             ear_pause: EarPause::start_windows(wair_win::audio::is_default_output),
@@ -258,7 +276,7 @@ impl Media {
     pub fn spatial_changed(&self, address: u64) { self.post(Feed::SpatialPose(address)); }
 
     pub fn request_spatial_mode(&self, session: Arc<Session>, mode: SpatialMode) -> bool {
-        self.tx.send(Feed::SpatialMode(session, mode)).is_ok()
+        self.modes.send((session, mode)).is_ok()
     }
 
     /// A mic packet, call audio, or the HD voice link's state or data of the attached session:
@@ -309,7 +327,22 @@ impl Media {
         let mut fed: Option<Attached> = None;
         // Limited mode's pair, fed to the mixer and the keep-alive only.
         let mut linked: Option<u64> = None;
-        while let Ok(f) = rx.recv() {
+        let mut tracking_live = false;
+        // Check for a stalled sensor even when the device stops sending events.
+        const POSE_TICK: Duration = Duration::from_millis(500);
+        let mut next_tick = Instant::now() + POSE_TICK;
+        loop {
+            if Instant::now() >= next_tick {
+                if let Some(pair) = &fed {
+                    self.spatial_tick(pair.address, &mut tracking_live);
+                }
+                next_tick = Instant::now() + POSE_TICK;
+            }
+            let f = match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                Ok(f) => f,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             let address = fed.as_ref().map(|pair| pair.address);
             match f {
                 Feed::Attached(a) => self.feed_attached(a, &mut fed),
@@ -323,6 +356,7 @@ impl Media {
                     if address == Some(a) {
                         fed = None;
                         self.mixer.set_spatial_pose(None);
+                        tracking_live = false;
                     }
                     // Waits for the mic thread to reset, so the next attach starts clean.
                     self.mic.detached(a);
@@ -335,19 +369,7 @@ impl Media {
                     if address != Some(pose_address) {
                         continue;
                     }
-                    let Some(core) = backend::get() else { continue };
-                    let Some(session) = core.session().filter(|s| s.address() == pose_address) else { continue };
-                    let (mode, zero) = core.spatial_settings();
-                    let raw = session.state().head_pose;
-                    self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
-                }
-                Feed::SpatialMode(session, mode) => {
-                    let Some(core) = backend::get() else { continue };
-                    if let Some(zero) = core.apply_spatial_mode(&session, mode) {
-                        let raw = session.state().head_pose;
-                        self.mixer.set_spatial_pose(listener_pose(mode, raw, zero));
-                        core.mark();
-                    }
+                    self.spatial_tick(pose_address, &mut tracking_live);
                 }
                 Feed::Changed(a, change) => {
                     if address != Some(a) {
@@ -420,6 +442,20 @@ impl Media {
             pair.input = None;
         } else {
             pair.input.get_or_insert_with(DefaultInput::capture).follow(pair.address);
+        }
+    }
+
+    fn spatial_tick(&self, address: u64, tracking_live: &mut bool) {
+        let Some(core) = backend::get() else { return };
+        let Some(session) = core.session().filter(|s| s.address() == address) else { return };
+        let (mode, zero) = core.spatial_settings();
+        let raw = session.fresh_head_pose();
+        let live = mode == SpatialMode::HeadTracked && raw.is_some();
+        let pose = listener_pose(mode, raw, zero);
+        self.mixer.set_spatial_pose(pose);
+        if *tracking_live != live {
+            *tracking_live = live;
+            core.mark();
         }
     }
 

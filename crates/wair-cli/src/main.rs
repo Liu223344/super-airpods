@@ -5,6 +5,7 @@ mod mcp;
 
 use std::process::ExitCode;
 use wair_core::control::{Reply, Request};
+use wair_core::device::SpatialMode;
 use wair_core::mac;
 
 use i18n::{t, tf};
@@ -20,6 +21,7 @@ fn help() -> String {
         t("cli.help.connect"),
         t("cli.help.disconnect"),
         t("cli.help.mode"),
+        format!("  spatial <mode>      {} (off, fixed, follow)", t("spatial.title")),
         t("cli.help.mcp"),
         t("cli.help.lang"),
         t("cli.help.version"),
@@ -40,6 +42,16 @@ fn mode(value: &str) -> Result<Request, String> {
     Ok(Request::SetListeningMode { mode })
 }
 
+fn spatial(value: &str) -> Result<Request, String> {
+    let mode = match value {
+        "off" => SpatialMode::Off,
+        "fixed" => SpatialMode::Fixed,
+        "follow" | "follow-laptop" | "headTracked" | "head-tracked" => SpatialMode::HeadTracked,
+        _ => return Err(format!("{} wair-cli spatial <off|fixed|follow>", t("cli.err.invalid"))),
+    };
+    Ok(Request::SetSpatialMode { mode })
+}
+
 fn parse(args: &[&str]) -> Result<Request, String> {
     match args {
         ["status"] => Ok(Request::Status),
@@ -48,6 +60,7 @@ fn parse(args: &[&str]) -> Result<Request, String> {
         ["connect", address] => connect(address),
         ["disconnect"] => Ok(Request::Disconnect),
         ["mode", value] => mode(value),
+        ["spatial", value] => spatial(value),
         _ => Err(t("cli.err.invalid")),
     }
 }
@@ -109,6 +122,12 @@ mod tests {
             assert_eq!(parse(&["mode", name]), Ok(Request::SetListeningMode { mode: ListeningMode::NoiseCancellation }));
         }
         assert!(parse(&["mode", "unknown"]).is_err());
+        for name in ["follow", "follow-laptop", "headTracked", "head-tracked"] {
+            assert_eq!(parse(&["spatial", name]), Ok(Request::SetSpatialMode { mode: SpatialMode::HeadTracked }));
+        }
+        assert_eq!(parse(&["spatial", "fixed"]), Ok(Request::SetSpatialMode { mode: SpatialMode::Fixed }));
+        assert_eq!(parse(&["spatial", "off"]), Ok(Request::SetSpatialMode { mode: SpatialMode::Off }));
+        assert!(parse(&["spatial", "unknown"]).is_err());
         assert!(parse(&["connect", "0011"]).is_err());
         assert!(parse(&["disconnect", "ignored"]).is_err());
     }
