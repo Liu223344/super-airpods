@@ -1045,10 +1045,41 @@ fn idle_glyph() -> tray_glyph::Glyph {
     }
 }
 
+// Rune reports each button release as an activation. Consume a pair only once.
+fn tray_double_click(last: &mut Option<Instant>, now: Instant, interval: Duration) -> bool {
+    if last.take().is_some_and(|first| now.duration_since(first) <= interval) {
+        return true;
+    }
+    *last = Some(now);
+    false
+}
+
+#[test]
+fn tray_double_click_pairs_only_consecutive_clicks_within_the_interval() {
+    let start = Instant::now();
+    let mut last = None;
+    let mut click = |ms| tray_double_click(&mut last, start + Duration::from_millis(ms), Duration::from_millis(500));
+    assert!(!click(0));
+    assert!(!click(501));
+    assert!(click(1001));
+    assert!(!click(1100));
+}
+
 fn create_tray(app: AppHandle<State>) -> Option<Tray> {
     let icon = tray_glyph::icon(idle_glyph());
+    let last_click = Mutex::new(None);
     let tray = Tray::new(TraySpec::new(APP_ID, APP_TITLE, icon).tooltip(APP_TITLE).menu(tray_menu()), move |event| match event {
-        TrayEvent::Activate { .. } => popup::toggle(),
+        TrayEvent::Activate { .. } => {
+            let double = tray_double_click(&mut last_click.lock().unwrap_or_else(|e| e.into_inner()),
+                                           Instant::now(), wair_win::pointer::double_click_time());
+            if double {
+                popup::close_panel();
+                app.open();
+            } else {
+                popup::toggle();
+            }
+        }
+        TrayEvent::MenuOpened => *last_click.lock().unwrap_or_else(|e| e.into_inner()) = None,
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => app.open(),
             "startup" => {
