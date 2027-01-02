@@ -18,12 +18,14 @@ mod engine;
 mod fifo;
 mod format;
 mod loopback;
+mod spatial;
 
 use std::collections::HashSet;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 
+use wair_core::device::HeadPose;
 use wair_core::profile::Profile;
 use wair_core::settings::MixerConfig;
 use windows::Win32::Media::Audio::ERole;
@@ -31,6 +33,7 @@ use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::core::{GUID, HRESULT, Result};
 
 pub use loopback::{LOOPBACK_RATE, Loopback};
+pub use spatial::SpatialStatus;
 
 pub(crate) use engine::use_performance_cores;
 
@@ -49,6 +52,7 @@ pub(crate) fn ensure_mta() -> Result<()> {
 /// default-input and endpoint notifications keep their Windows order.
 pub enum MixerEvent {
     DevicesChanged,
+    SpatialChanged,
     DefaultInputChanged { role: ERole, endpoint: Option<String> },
     EndpointState { endpoint: String, active: bool },
 }
@@ -203,9 +207,9 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    /// `changed` receives refreshed device lists on a worker and ordered capture notifications
-    /// directly from Windows, so it must only hand work off. `mic`: the mic pipeline, `None` to
-    /// capture WPods' mic through Windows like any endpoint.
+    /// `changed` receives device-list changes on a worker, spatial status changes on the engine
+    /// thread, and ordered capture notifications directly from Windows. It must only hand work
+    /// off. `mic`: the mic pipeline, `None` to capture WPods' mic through Windows like any endpoint.
     pub fn new(
         settings: Arc<dyn MixerSettings>,
         pairs: Arc<dyn PairSource>,
@@ -220,6 +224,7 @@ impl Mixer {
                 let Some(s) = w.upgrade() else { return };
                 match event {
                     EngineEvent::DevicesChanged => s.refresh(),
+                    EngineEvent::SpatialChanged => (s.changed)(MixerEvent::SpatialChanged),
                     EngineEvent::SourceGone(id) => {
                         log::info!("mixer: source gone: {id}");
                         s.refresh();
@@ -254,6 +259,17 @@ impl Mixer {
 
     /// Whether the engine runs (else only the list and the settings work).
     pub fn available(&self) -> bool { self.shared.engine.is_some() }
+
+    /// None bypasses OpenAL. A neutral listener gives fixed stereo speakers.
+    pub fn set_spatial_pose(&self, pose: Option<HeadPose>) {
+        if let Some(engine) = &self.shared.engine {
+            engine.set_spatial_pose(pose);
+        }
+    }
+
+    pub fn spatial_status(&self) -> SpatialStatus {
+        self.shared.engine.as_ref().map_or(SpatialStatus::Failed, |e| e.spatial_status())
+    }
 
     /// Inputs first, then outputs; in each, active endpoints first, then by name.
     pub fn devices(&self) -> Arc<[MixerDevice]> { lock(&self.shared.book).devices() }
@@ -330,8 +346,10 @@ mod tests {
     fn live_mixer_lists_endpoints() {
         let lists = Arc::new(AtomicUsize::new(0));
         let l = lists.clone();
-        let mixer = Mixer::new(Arc::new(Memory::default()), Arc::new(NoPairs), None, move |_| {
-            l.fetch_add(1, Ordering::SeqCst);
+        let mixer = Mixer::new(Arc::new(Memory::default()), Arc::new(NoPairs), None, move |event| {
+            if matches!(event, MixerEvent::DevicesChanged) {
+                l.fetch_add(1, Ordering::SeqCst);
+            }
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         while lists.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {

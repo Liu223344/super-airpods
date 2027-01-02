@@ -24,7 +24,7 @@ use wair_core::models::{self, AirPodsModel};
 use wair_core::nearby::{CaseAdvertisement, NearbyEvent, NearbyOffer, OfferState};
 use wair_core::proximity::PodBatteries;
 use wair_core::profile::Profile;
-use wair_audio::mixer::{MixerFlow, MixerState};
+use wair_audio::mixer::{MixerFlow, MixerState, SpatialStatus};
 use wair_audio::pipeline::MicStatus;
 use wair_core::session::{Event, Session, Timings};
 use wair_core::settings::{Capabilities, HostSettings, HotkeyConfig, MicConfig, MicMode, MicSide, SettingsStore};
@@ -174,6 +174,7 @@ pub struct Live {
     pub heart_rate_on: bool,
     /// Spatial audio mode: Off, Fixed, or HeadTracked (follows the laptop).
     pub spatial_mode: SpatialMode,
+    pub spatial_status: SpatialStatus,
     /// Latest raw head-tracking pose (degrees) while `HeadTracked` is active.
     pub head_pose: Option<HeadPose>,
     /// Calibrated neutral posture (facing the laptop straight on).
@@ -246,6 +247,7 @@ pub struct Snapshot {
     pub prefs: Prefs,
     pub mixer: MixerView,
     pub audio_sources: AudioSourcesView,
+    pub spatial_diag: wair_win::spatial_diag::SpatialDiagnostics,
     pub mic: MicView,
     pub service: ServiceView,
 }
@@ -337,6 +339,7 @@ pub enum Toast {
     NoResponse,
     /// Windows refused the low-latency keep-alive's sound.
     LowLatencyFailed,
+    SpatialModeFailed,
     /// The mic became a Problem while an app captures; its fault code.
     MicFailed(Option<&'static str>),
     /// A mic model or enhancement failed to load ("M4" file missing or damaged, "M0").
@@ -379,6 +382,7 @@ pub struct Core {
     playback: Mutex<playback::Check>,
     audio_sources: Mutex<AudioSourcesView>,
     spatial: Mutex<(SpatialMode, HeadPose, bool)>,
+    spatial_diag: Mutex<(Option<u64>, wair_win::spatial_diag::SpatialDiagnostics)>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -483,6 +487,7 @@ pub fn start() -> io::Result<String> {
         playback: Mutex::default(),
         audio_sources: Mutex::default(),
         spatial: Mutex::new((SpatialMode::Off, HeadPose::default(), false)),
+        spatial_diag: Mutex::default(),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -574,6 +579,7 @@ impl Core {
             }
             AppEvent::Manager(ManagerEvent::Detached(a)) => {
                 lock(&self.playback).clear();
+                *lock(&self.spatial) = Default::default();
                 if let Some(m) = self.media() {
                     m.detached(a);
                 }
@@ -838,8 +844,12 @@ impl Core {
         } else {
             session.filter(|s| attached == Some(s.address())).map(|s| {
                 let advert = self.exact(s.address(), Instant::now());
-                let st = s.state();
-                live_from_state(&st, &self.spatial, advert)
+                let spatial = *lock(&self.spatial);
+                let mut live = live_from_state(&s.state(), spatial, advert);
+                if live.spatial_mode != SpatialMode::Off {
+                    live.spatial_status = self.media().map_or(SpatialStatus::Failed, |m| m.mixer.spatial_status());
+                }
+                live
             })
         };
 
@@ -899,7 +909,13 @@ impl Core {
         let playback = lock(&self.playback).for_pair(attached);
         let mut audio_sources = lock(&self.audio_sources).clone();
         audio_sources.airplay = audio_sources::airplay_state();
-        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
+        let (diagnosed_pair, mut spatial_diag) = lock(&self.spatial_diag).clone();
+        if diagnosed_pair != attached {
+            spatial_diag.default_is_airpods = None;
+            spatial_diag.stereo_active = None;
+            spatial_diag.render_format = Default::default();
+        }
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, spatial_diag, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -1582,26 +1598,65 @@ impl Core {
         }
     }
 
-    pub fn set_spatial_mode(self: &Arc<Self>, mode: SpatialMode) {
-        lock(&self.spatial).0 = mode;
-        let enable_tracking = mode == SpatialMode::HeadTracked;
-        self.spawn("spatial-mode", move |_core, rt| {
-            if let Some(session) = rt.manager.session() {
-                let _ = session.set_head_tracking(enable_tracking);
-            }
-        });
-        self.mark();
+    pub fn set_spatial_mode(&self, address: u64, mode: SpatialMode) {
+        let session = self.session().filter(|s| s.address() == address);
+        if let (Some(session), Some(media)) = (session, self.media())
+            && media.request_spatial_mode(session, mode)
+        {
+            return;
+        }
+        self.toast(Toast::SpatialModeFailed, address);
+    }
+
+    pub(crate) fn apply_spatial_mode(&self, session: &Arc<Session>, requested: SpatialMode) -> Option<HeadPose> {
+        let rt = self.runtime()?;
+        if !rt.manager.session().is_some_and(|current| Arc::ptr_eq(&current, session)) {
+            return None;
+        }
+        let mut mode = self.spatial_settings().0;
+        if !change_spatial_mode(&mut mode, requested, |on| session.set_head_tracking(on)) {
+            self.toast(Toast::SpatialModeFailed, session.address());
+            return None;
+        }
+        let mut spatial = lock(&self.spatial);
+        if !rt.manager.session().is_some_and(|current| Arc::ptr_eq(&current, session)) {
+            return None;
+        }
+        spatial.0 = mode;
+        Some(spatial.1)
+    }
+
+    pub(crate) fn spatial_settings(&self) -> (SpatialMode, HeadPose) {
+        let (mode, zero, _) = *lock(&self.spatial);
+        (mode, zero)
     }
 
     pub fn calibrate_head_pose(&self) {
-        let Some(session) = self.session() else { return };
+        let Some(rt) = self.runtime() else { return };
+        let Some(session) = rt.manager.session() else { return };
         let pose = { session.state().head_pose };
         let Some(pose) = pose else { return };
         let mut sp = lock(&self.spatial);
+        if sp.0 != SpatialMode::HeadTracked || !rt.manager.session().is_some_and(|current| Arc::ptr_eq(&current, &session)) {
+            return;
+        }
         sp.1 = pose;
         sp.2 = true;
         drop(sp);
+        if let Some(media) = self.media() {
+            media.spatial_changed(session.address());
+        }
         self.mark();
+    }
+
+    pub fn refresh_spatial_diag(self: &Arc<Self>) {
+        let addr = self.session().map(|s| s.address());
+        let core = self.clone();
+        let _ = thread::Builder::new().name("spatial-diag".into()).spawn(move || {
+            let diag = wair_win::spatial_diag::inspect(addr);
+            *lock(&core.spatial_diag) = (addr, diag);
+            core.mark();
+        });
     }
 
     pub fn stop(&self) {
@@ -1630,8 +1685,17 @@ impl Core {
     }
 }
 
-fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(SpatialMode, HeadPose, bool)>, advert: Option<PodBatteries>) -> Live {
-    let (spatial_mode, head_zero, head_calibrated) = *lock(spatial);
+fn change_spatial_mode(current: &mut SpatialMode, requested: SpatialMode, write: impl FnOnce(bool) -> bool) -> bool {
+    let tracking = requested == SpatialMode::HeadTracked;
+    if (*current == SpatialMode::HeadTracked) != tracking && !write(tracking) {
+        return false;
+    }
+    *current = requested;
+    true
+}
+
+fn live_from_state(st: &wair_core::device::DeviceState, spatial: (SpatialMode, HeadPose, bool), advert: Option<PodBatteries>) -> Live {
+    let (spatial_mode, head_zero, head_calibrated) = spatial;
     let b = st.battery_source();
     Live {
         caps: st.capabilities(),
@@ -1655,7 +1719,8 @@ fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(Spatial
         heart_suggestion: st.heart_suggestion,
         heart_inferred: st.heart_inferred,
         spatial_mode,
-        head_pose: st.head_pose,
+        spatial_status: SpatialStatus::Idle,
+        head_pose: st.head_pose.filter(|_| spatial_mode == SpatialMode::HeadTracked),
         head_zero,
         head_calibrated,
         ear_detection: st.ear_detection(),
@@ -1682,10 +1747,37 @@ mod tests {
     use wair_core::device::DeviceState;
 
     #[test]
-    fn live_snapshot_does_not_deadlock_with_default_spatial_state() {
+    fn failed_tracking_start_keeps_previous_mode_and_allows_retry() {
+        for previous in [SpatialMode::Off, SpatialMode::Fixed] {
+            let mut mode = previous;
+            assert!(!change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| {
+                assert!(on);
+                false
+            }));
+            assert_eq!(mode, previous);
+            assert!(change_spatial_mode(&mut mode, SpatialMode::HeadTracked, |on| on));
+            assert_eq!(mode, SpatialMode::HeadTracked);
+        }
+    }
+
+    #[test]
+    fn failed_tracking_stop_keeps_tracking_and_allows_retry() {
+        for requested in [SpatialMode::Off, SpatialMode::Fixed] {
+            let mut mode = SpatialMode::HeadTracked;
+            assert!(!change_spatial_mode(&mut mode, requested, |on| {
+                assert!(!on);
+                false
+            }));
+            assert_eq!(mode, SpatialMode::HeadTracked);
+            assert!(change_spatial_mode(&mut mode, requested, |on| !on));
+            assert_eq!(mode, requested);
+        }
+    }
+
+    #[test]
+    fn live_snapshot_starts_with_spatial_audio_off() {
         let st = DeviceState::new(Capabilities::default(), Capabilities::default(), Default::default());
-        let spatial = Mutex::new((SpatialMode::Off, HeadPose::default(), false));
-        let live = live_from_state(&st, &spatial, None);
+        let live = live_from_state(&st, Default::default(), None);
         assert_eq!(live.spatial_mode, SpatialMode::Off);
         assert_eq!(live.head_pose, None);
         assert!(!live.head_calibrated);

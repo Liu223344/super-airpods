@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 
+use wair_core::device::HeadPose;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, PROPERTYKEY, WAIT_FAILED};
 use windows::Win32::Media::Audio::{
@@ -30,6 +31,7 @@ use super::book::EngineOps;
 use super::endpoints::{self, Event, WaveFormat, activate, endpoint_id, find_pair_endpoint, init_legacy, init_low_latency, is_own_mic};
 use super::fifo::{Fifo, Input, OutputLayout};
 use super::format::{Format, soft_clip};
+use super::spatial::{Renderer, SpatialStatus};
 use super::{MicFeed, PairSource};
 
 /// Wait handles left after the wake and render events.
@@ -39,6 +41,7 @@ const MAX_SOURCES: usize = 64 - 2;
 pub(crate) enum EngineEvent<'a> {
     /// Re-list the endpoints.
     DevicesChanged,
+    SpatialChanged,
     /// Windows selected another default capture endpoint for one speech role.
     DefaultInputChanged { role: ERole, endpoint: Option<&'a str> },
     /// Forward both transitions before scheduling the coalesced device-list refresh.
@@ -62,6 +65,8 @@ impl SourceEntry {
 #[derive(Default)]
 struct Config {
     initialized: bool,
+    spatial_pose: Option<HeadPose>,
+    spatial_status: SpatialStatus,
     target: u64,
     sources: Vec<Arc<SourceEntry>>,
     /// Target, sources or endpoints changed since the engine last looked.
@@ -94,6 +99,22 @@ pub(crate) struct EngineShared {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl EngineShared {
+    pub fn set_spatial_pose(&self, pose: Option<HeadPose>) {
+        let mut config = lock(&self.config);
+        let switched = config.spatial_pose.is_some() != pose.is_some();
+        config.spatial_pose = pose;
+        if switched && config.running {
+            self.wake.set();
+        }
+    }
+
+    pub fn spatial_status(&self) -> SpatialStatus { lock(&self.config).spatial_status }
+
+    fn report_spatial(&self, status: SpatialStatus) {
+        lock(&self.config).spatial_status = status;
+        self.notify(EngineEvent::SpatialChanged);
+    }
+
     /// Registers for endpoint changes; the callback runs on any thread, must return quickly.
     pub fn init(callback: Callback, pairs: Arc<dyn PairSource>, mic: Option<Arc<dyn MicFeed>>) -> Result<Arc<Self>> {
         let enumerator = endpoints::enumerator()?;
@@ -487,6 +508,8 @@ impl Drop for SessionWatch {
 }
 
 struct Output {
+    spatial: Option<Renderer>,
+    spatial_failed: bool,
     client: IAudioClient,
     render: IAudioRenderClient,
     event: Event,
@@ -571,15 +594,42 @@ struct Engine {
 }
 
 impl Engine {
+    // Initialize outside the WASAPI buffer lease. Retry failures on the next enable or stream.
+    fn prepare_spatial(&mut self, enabled: bool) -> SpatialStatus {
+        let Some(output) = &mut self.output else { return SpatialStatus::Idle };
+        if !enabled {
+            output.spatial = None;
+            output.spatial_failed = false;
+            return SpatialStatus::Idle;
+        }
+        if self.output_hands_free || output.layout.channels != 2 {
+            return SpatialStatus::Unsupported;
+        }
+        if output.spatial_failed {
+            return SpatialStatus::Failed;
+        }
+        if output.spatial.is_none() {
+            match Renderer::new(output.layout.rate) {
+                Ok(renderer) => output.spatial = Some(renderer),
+                Err(error) => {
+                    log::warn!("mixer: {error}");
+                    output.spatial_failed = true;
+                    return SpatialStatus::Failed;
+                }
+            }
+        }
+        SpatialStatus::Active
+    }
+
     fn run(&mut self) {
         loop {
-            let external = {
+            let (external, pose, previous_status) = {
                 let mut c = lock(&self.shared.config);
                 if !c.initialized || (!c.reconfigure && !self.dirty && !self.active()) {
                     c.running = false;
                     break;
                 }
-                std::mem::take(&mut c.reconfigure)
+                (std::mem::take(&mut c.reconfigure), c.spatial_pose, c.spatial_status)
             };
             if external || self.dirty {
                 self.dirty = false;
@@ -592,15 +642,22 @@ impl Engine {
                     continue;
                 }
             }
+            let status = self.prepare_spatial(pose.is_some());
+            if status != previous_status {
+                self.shared.report_spatial(status);
+            }
             // SAFETY: the handles belong to live events of this engine.
             if unsafe { WaitForMultipleObjects(&self.handles, false, INFINITE) } == WAIT_FAILED {
                 self.close_all();
                 continue;
             }
-            self.process();
+            self.process(pose);
             self.watch_changes();
         }
         self.close_all();
+        if self.shared.spatial_status() != SpatialStatus::Idle {
+            self.shared.report_spatial(SpatialStatus::Idle);
+        }
     }
 
     fn active(&self) -> bool { self.output.is_some() && !self.sources.is_empty() }
@@ -784,7 +841,9 @@ impl Engine {
         self.scratch = vec![0.0; fill as usize * parsed.channels as usize];
         // SAFETY: COM call on a live client.
         unsafe { client.Start()? };
-        self.output = Some(Output { client, render, event, format: mix, parsed, layout, rendered: false });
+        self.output = Some(Output {
+            client, render, event, format: mix, parsed, layout, rendered: false, spatial: None, spatial_failed: false,
+        });
         self.output_hands_free = hands_free;
         for (s, _) in &mut self.sources {
             s.fifo.retarget(&layout);
@@ -861,7 +920,7 @@ impl Engine {
     }
 
     /// After any wake: drains every source, then tops the render buffer up to one period.
-    fn process(&mut self) {
+    fn process(&mut self, pose: Option<HeadPose>) {
         let mut i = 0;
         while i < self.sources.len() {
             let (s, format) = &mut self.sources[i];
@@ -877,14 +936,14 @@ impl Engine {
             self.sources.remove(i);
             self.dirty = true;
         }
-        if self.output.is_some() && self.render().is_err() {
+        if self.output.is_some() && self.render(pose).is_err() {
             self.output_parked = !self.output.as_ref().is_some_and(|o| o.rendered);
             self.close_all();
             self.dirty = true;
         }
     }
 
-    fn render(&mut self) -> Result<()> {
+    fn render(&mut self, pose: Option<HeadPose>) -> Result<()> {
         let Some(output) = &mut self.output else { return Ok(()) };
         // SAFETY: COM calls on a live stream; the buffer is `frames` float frames of the output's
         // channels until released.
@@ -900,6 +959,11 @@ impl Engine {
             out.fill(0.0);
             for (s, _) in &mut self.sources {
                 s.fifo.add(out, frames, &mut self.scratch, s.entry.gain(), s.mic.as_deref());
+            }
+            if let (Some(renderer), Some(pose)) = (&mut output.spatial, pose)
+                && !output.spatial_failed && !renderer.process(out, &mut self.scratch, pose)
+            {
+                output.spatial_failed = true;
             }
             for x in out.iter_mut() {
                 *x = soft_clip(*x);

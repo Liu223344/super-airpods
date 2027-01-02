@@ -13,13 +13,15 @@ use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
 use wair_core::device::{HeadPose, SpatialMode};
 use wair_core::session::Session;
-use wair_audio::mixer::MixerState;
+use wair_audio::mixer::{MixerState, SpatialStatus};
 use wair_audio::models::catalog::{self, MicOption};
 use wair_audio::pipeline::MicStatus;
 use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK_PERCENT, MicMode, MicSide, StemModes};
 
 mod audio_sources_page;
 pub use audio_sources_page::audio_sources;
+mod spatial_diag_page;
+pub use spatial_diag_page::spatial_diag;
 mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
@@ -416,18 +418,13 @@ pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
 }
 
 fn pick_spatial_mode(s: &mut State, index: usize) {
+    let Some(address) = s.snap.attached else { return };
     let mode = match index {
         1 => SpatialMode::Fixed,
         2 => SpatialMode::HeadTracked,
         _ => SpatialMode::Off,
     };
-    edit(s, |l| {
-        l.spatial_mode = mode;
-        if mode != SpatialMode::HeadTracked {
-            l.head_pose = None;
-        }
-    });
-    command(move |c| c.set_spatial_mode(mode));
+    command(move |c| c.set_spatial_mode(address, mode));
 }
 
 /// Spatial audio: Off, Fixed, or Head-tracked (follow laptop) with straight-posture calibration.
@@ -451,16 +448,17 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
             pick_spatial_mode,
         ));
 
+    if live.spatial_mode != SpatialMode::Off {
+        let status = match live.spatial_status {
+            SpatialStatus::Idle => "spatial.idle",
+            SpatialStatus::Active => "spatial.active",
+            SpatialStatus::Unsupported => "spatial.unsupported",
+            SpatialStatus::Failed => "spatial.failed",
+        };
+        block = block.child(text(t(status)).font(TextStyle::new(12.0, 500.0)).color(p.label2).wrap());
+    }
     match live.spatial_mode {
-        SpatialMode::Off => {}
-        SpatialMode::Fixed => {
-            block = block.child(
-                text(t("spatial.fixedNote"))
-                    .font(TextStyle::new(12.0, 500.0))
-                    .color(p.label2)
-                    .wrap(),
-            );
-        }
+        SpatialMode::Off | SpatialMode::Fixed => {}
         SpatialMode::HeadTracked => {
             let rel: Option<HeadPose> = live.head_pose.map(|raw| raw.relative_to(live.head_zero));
             let (status_line, dot_x, dot_y, has_pose) = match rel {
@@ -520,7 +518,24 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
                 .gap(6.0)
                 .child(text(status_line).font(TextStyle::new(12.5, 560.0)).color(ui::ink().alpha(0.86)).wrap())
                 .child(text(t("spatial.followNote")).font(TextStyle::new(11.5, 500.0)).color(p.label2).wrap())
-                .child(row().gap(8.0).center_y().child(cal_btn));
+                .child(
+                    row().gap(8.0).center_y()
+                        .child(cal_btn)
+                        .child(
+                            row()
+                                .key("spatial-open-diag")
+                                .h(30.0)
+                                .px(10.0)
+                                .center()
+                                .radius(15.0)
+                                .continuous_corners()
+                                .fill(ui::ink().alpha(0.08))
+                                .role("button")
+                                .label(t("spatial.diag.open"))
+                                .on_press(|s: &mut State, tx: &mut Tx| s.navigate(Page::SpatialDiag, tx))
+                                .child(label(&t("spatial.diag.open"), 12.5, 600.0, p.label2).max_lines(1)),
+                        ),
+                );
 
             block = block.child(row().w_full().gap(12.0).center_y().child(pad).child(info));
         }
