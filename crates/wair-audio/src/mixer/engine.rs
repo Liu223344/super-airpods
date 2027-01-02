@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE, PROPERTYKEY, WAIT_FAIL
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AudioSessionDisconnectReason, AudioSessionState,
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
     IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2,
     IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, IMMNotificationClient,
     IMMNotificationClient_Impl, eCapture, eRender,
@@ -42,6 +42,10 @@ pub(crate) enum EngineEvent<'a> {
     /// Re-list the endpoints.
     DevicesChanged,
     SpatialChanged,
+    /// Windows selected another default capture endpoint for one speech role.
+    DefaultInputChanged { role: ERole, endpoint: Option<&'a str> },
+    /// A capture endpoint left the active state before Windows selected its fallback.
+    EndpointUnavailable(&'a str),
     /// A source no longer exists in Windows and was dropped.
     SourceGone(&'a str),
 }
@@ -240,7 +244,15 @@ impl Client {
 }
 
 impl IMMNotificationClient_Impl for Client_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, state: DEVICE_STATE) -> Result<()> {
+        if state != DEVICE_STATE_ACTIVE
+            && !id.0.is_null()
+            && let Ok(id) = unsafe { id.to_string() }
+            && !id.is_empty()
+            && let Some(s) = self.0.upgrade()
+        {
+            s.notify(EngineEvent::EndpointUnavailable(&id));
+        }
         self.changed();
         Ok(())
     }
@@ -263,6 +275,9 @@ impl IMMNotificationClient_Impl for Client_Impl {
             s.kick(&mut c);
             i.is_some()
         };
+        if !id.is_empty() {
+            s.notify(EngineEvent::EndpointUnavailable(&id));
+        }
         if removed {
             s.notify(EngineEvent::SourceGone(&id));
         }
@@ -270,7 +285,20 @@ impl IMMNotificationClient_Impl for Client_Impl {
         Ok(())
     }
 
-    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, new_default: &PCWSTR) -> Result<()> {
+        if flow == eCapture
+            && let Some(s) = self.0.upgrade()
+        {
+            let endpoint = if new_default.0.is_null() {
+                None
+            } else {
+                // SAFETY: Windows supplies a NUL-terminated endpoint ID for this callback.
+                unsafe { new_default.to_string() }.ok().filter(|id| !id.is_empty())
+            };
+            s.notify(EngineEvent::DefaultInputChanged { role, endpoint: endpoint.as_deref() });
+        }
+        Ok(())
+    }
 
     fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> Result<()> {
         if key.fmtid == PKEY_Device_FriendlyName.fmtid

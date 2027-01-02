@@ -28,6 +28,7 @@ use std::thread;
 use wair_core::device::HeadPose;
 use wair_core::profile::Profile;
 use wair_core::settings::MixerConfig;
+use windows::Win32::Media::Audio::ERole;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::core::{GUID, HRESULT, Result};
 
@@ -45,6 +46,15 @@ pub(crate) fn ensure_mta() -> Result<()> {
     static MTA: OnceLock<HRESULT> = OnceLock::new();
     // SAFETY: no arguments besides the cookie, which is kept forever.
     MTA.get_or_init(|| unsafe { CoIncrementMTAUsage() }.map_or_else(|e| e.code(), |_| HRESULT(0))).ok()
+}
+
+/// Changes reported by the mixer. Device-list changes are coalesced on its worker, while
+/// default-input and endpoint notifications keep their Windows order.
+pub enum MixerEvent {
+    DevicesChanged,
+    SpatialChanged,
+    DefaultInputChanged { role: ERole, endpoint: Option<String> },
+    EndpointUnavailable(String),
 }
 
 /// An endpoint's direction.
@@ -133,7 +143,7 @@ struct Shared {
     refresh: Mutex<RefreshFlags>,
     pairs: Arc<dyn PairSource>,
     engine: Option<Arc<EngineShared>>,
-    changed: Box<dyn Fn() + Send + Sync>,
+    changed: Box<dyn Fn(MixerEvent) + Send + Sync>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -171,7 +181,7 @@ impl Shared {
                 f.pending = false;
             }
             if self.enumerate() {
-                (self.changed)();
+                (self.changed)(MixerEvent::DevicesChanged);
             }
         }
     }
@@ -197,27 +207,49 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    /// `changed` runs on a worker thread when the device list or the settings changed; `mic`:
-    /// the mic pipeline, `None` to capture WPods' mic through Windows like any endpoint.
+    /// `changed` receives device-list changes on a worker, spatial status changes on the engine
+    /// thread, and ordered capture notifications directly from Windows. It must only hand work
+    /// off. `mic`: the mic pipeline, `None` to capture WPods' mic through Windows like any endpoint.
     pub fn new(
         settings: Arc<dyn MixerSettings>,
         pairs: Arc<dyn PairSource>,
         mic: Option<Arc<dyn MicFeed>>,
-        changed: impl Fn() + Send + Sync + 'static,
+        changed: impl Fn(MixerEvent) + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
             let w = weak.clone();
-            // Endpoint notification thread or engine thread: never blocks, so the list is
-            // refreshed on a worker. A source gone for good shows as missing in the next list.
+            // Endpoint notification thread or engine thread: never block it. List changes refresh
+            // on a worker; input notifications keep their Windows order for the audio feed.
             let callback = Box::new(move |event: EngineEvent| {
-                if let EngineEvent::SourceGone(id) = event {
-                    log::info!("mixer: source gone: {id}");
-                }
-                if let Some(s) = w.upgrade() {
-                    if matches!(event, EngineEvent::SpatialChanged) {
-                        (s.changed)();
-                    } else {
-                        s.refresh();
+                match event {
+                    EngineEvent::DevicesChanged => {
+                        if let Some(s) = w.upgrade() {
+                            s.refresh();
+                        }
+                    }
+                    EngineEvent::SpatialChanged => {
+                        if let Some(shared) = w.upgrade() {
+                            (shared.changed)(MixerEvent::SpatialChanged);
+                        }
+                    }
+                    EngineEvent::SourceGone(id) => {
+                        log::info!("mixer: source gone: {id}");
+                        if let Some(s) = w.upgrade() {
+                            s.refresh();
+                        }
+                    }
+                    EngineEvent::DefaultInputChanged { role, endpoint } => {
+                        if let Some(s) = w.upgrade() {
+                            (s.changed)(MixerEvent::DefaultInputChanged {
+                                role,
+                                endpoint: endpoint.map(str::to_owned),
+                            });
+                        }
+                    }
+                    EngineEvent::EndpointUnavailable(id) => {
+                        if let Some(s) = w.upgrade() {
+                            (s.changed)(MixerEvent::EndpointUnavailable(id.to_owned()));
+                        }
                     }
                 }
             });
@@ -330,8 +362,10 @@ mod tests {
     fn live_mixer_lists_endpoints() {
         let lists = Arc::new(AtomicUsize::new(0));
         let l = lists.clone();
-        let mixer = Mixer::new(Arc::new(Memory::default()), Arc::new(NoPairs), None, move || {
-            l.fetch_add(1, Ordering::SeqCst);
+        let mixer = Mixer::new(Arc::new(Memory::default()), Arc::new(NoPairs), None, move |event| {
+            if matches!(event, MixerEvent::DevicesChanged) {
+                l.fetch_add(1, Ordering::SeqCst);
+            }
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         while lists.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {

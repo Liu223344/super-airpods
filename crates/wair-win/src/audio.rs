@@ -7,20 +7,20 @@ use std::io;
 use std::ptr;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
-use windows::Win32::Foundation::ERROR_NOT_FOUND;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AudioSessionStateActive, DEVICE_STATE, DEVICE_STATE_ACTIVE,
-    DEVICE_STATE_UNPLUGGED, IAudioClient, IAudioSessionManager2, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eAll,
-    eCapture, eConsole, eRender,
+    DEVICE_STATE_UNPLUGGED, ERole, IAudioClient, IAudioSessionManager2, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+    eAll, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     IKsControl, KSIDENTIFIER, KSIDENTIFIER_0_0, KSPROPERTY_BTAUDIO, KSPROPERTY_ONESHOT_DISCONNECT, KSPROPERTY_ONESHOT_RECONNECT,
     KSPROPERTY_TYPE_GET, KSPROPSETID_BtAudio,
 };
-use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::Win32::System::Variant::VT_CLSID;
-use windows::core::{GUID, HRESULT, PCWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, PCWSTR, interface};
 
 use crate::{bluetooth, com, wide};
 
@@ -176,12 +176,12 @@ fn friendly(device: &IMMDevice) -> Option<String> {
     }
 }
 
-fn session_string(s: windows::core::Result<windows::core::PWSTR>) -> Option<String> {
-    let s = s.ok()?;
-    if s.is_null() { return None; }
+fn audio_string(s: windows::core::Result<windows::core::PWSTR>) -> io::Result<String> {
+    let s = s.map_err(other)?;
+    if s.is_null() { return Err(io::Error::new(io::ErrorKind::InvalidData, "null audio string")); }
     // SAFETY: WASAPI returns a COM-allocated, terminated string.
     unsafe {
-        let copy = s.to_string().ok();
+        let copy = s.to_string().map_err(io::Error::other);
         CoTaskMemFree(Some(s.0.cast()));
         copy
     }
@@ -230,14 +230,14 @@ fn inspect_transfer(names: &[String]) -> (Transfer, Vec<(String, windows::Win32:
                 info.airplay_muted = muted;
                 continue;
             }
-            let Some(label) = session_string(s.GetDisplayName()) else { continue };
+            let Ok(label) = audio_string(s.GetDisplayName()) else { continue };
             let mut matched = names.iter().filter(|n| phone_matches(&label, n));
             let Some(name) = matched.next() else { continue };
             if matched.next().is_some() { continue; }
             let mut phone = PhoneLevel {name: name.clone(), muted, gain: None};
             // A2DP Sink endpoints can be hidden from normal capture enumeration. Only
             // enable gain when both the session and the exact capture endpoint agree.
-            if let Some(id) = session_string(s.GetSessionIdentifier()).and_then(|s| capture_id(&s))
+            if let Some(id) = audio_string(s.GetSessionIdentifier()).ok().and_then(|s| capture_id(&s))
                 && let Ok(input) = devices.GetDevice(PCWSTR(wide(&id).as_ptr()))
                 && input.GetState().ok() == Some(DEVICE_STATE_ACTIVE)
                 && friendly(&input).as_deref() == Some(&label)
@@ -401,6 +401,80 @@ pub fn is_default_output(address: u64) -> io::Result<bool> {
     };
     let Some(container) = container_of(&endpoint) else { return Ok(false) };
     Ok(bluetooth::container_id(address).is_some_and(|c| same(&container, &c)))
+}
+
+/// Windows' undocumented IPolicyConfig. SetDefaultEndpoint follows ten methods in the vtable.
+#[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: windows::core::IUnknown {
+    fn get_mix_format(&self, device: PCWSTR, format: *mut *mut WAVEFORMATEX) -> HRESULT;
+    fn get_device_format(&self, device: PCWSTR, is_default: i32, format: *mut *mut WAVEFORMATEX) -> HRESULT;
+    fn reset_device_format(&self, device: PCWSTR) -> HRESULT;
+    fn set_device_format(&self, device: PCWSTR, endpoint: *const WAVEFORMATEX, mix: *const WAVEFORMATEX) -> HRESULT;
+    fn get_processing_period(&self, device: PCWSTR, is_default: i32, period: *mut i64, min: *mut i64) -> HRESULT;
+    fn set_processing_period(&self, device: PCWSTR, period: *const i64) -> HRESULT;
+    fn get_share_mode(&self, device: PCWSTR, mode: *mut std::ffi::c_void) -> HRESULT;
+    fn set_share_mode(&self, device: PCWSTR, mode: *const std::ffi::c_void) -> HRESULT;
+    fn get_property_value(&self, device: PCWSTR, key: *const PROPERTYKEY, value: *mut PROPVARIANT) -> HRESULT;
+    fn set_property_value(&self, device: PCWSTR, key: *const PROPERTYKEY, value: *const PROPVARIANT) -> HRESULT;
+    fn set_default_endpoint(&self, device: PCWSTR, role: ERole) -> HRESULT;
+}
+
+/// `CPolicyConfigClient`, which exposes [`IPolicyConfig`].
+const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// The default capture endpoint for `role`, as an endpoint ID; `None` without one.
+pub(crate) fn default_input(role: ERole) -> io::Result<Option<String>> {
+    let devices = enumerator().map_err(other)?;
+    // SAFETY: COM call on a live enumerator.
+    let endpoint = match unsafe { devices.GetDefaultAudioEndpoint(eCapture, role) } {
+        Ok(endpoint) => endpoint,
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => return Ok(None),
+        Err(e) => return Err(other(e)),
+    };
+    // SAFETY: COM call on a live endpoint; the ID is copied before it is freed.
+    audio_string(unsafe { endpoint.GetId() }).map(Some)
+}
+
+/// Makes `endpoint` Windows' default capture endpoint for `role`.
+pub(crate) fn set_default_input(role: ERole, endpoint: &str) -> io::Result<()> {
+    com::ensure_mta().map_err(other)?;
+    let id = wide(endpoint);
+    // SAFETY: plain COM activation; the device ID is NUL-terminated and read only during the call.
+    unsafe {
+        let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL).map_err(other)?;
+        policy.set_default_endpoint(PCWSTR(id.as_ptr()), role).ok().map_err(other)
+    }
+}
+
+/// Whether the capture endpoint with this ID is present and active.
+pub(crate) fn input_active(id: &str) -> io::Result<bool> {
+    let devices = enumerator().map_err(other)?;
+    // SAFETY: COM calls on live objects.
+    match unsafe { devices.GetDevice(&HSTRING::from(id)).and_then(|endpoint| endpoint.GetState()) } {
+        Ok(state) => Ok(state == DEVICE_STATE_ACTIVE),
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(false),
+        Err(e) => Err(other(e)),
+    }
+}
+
+/// The service can keep the last pair's mic plugged in. Match the USB parent by serial,
+/// since the audio interface of a composite device has its own Windows-generated ID.
+pub(crate) fn virtual_mic_input(address: u64) -> io::Result<Option<String>> {
+    use wair_ipc::mic;
+    let instance = format!(r"{}\{}", mic::usb_device(), mic::serial_of(address));
+    let Some(container) = bluetooth::device_container_id(&instance) else { return Ok(None) };
+    let devices = enumerator().map_err(other)?;
+    // SAFETY: COM calls on live objects; the ID is copied before it is freed.
+    unsafe {
+        let endpoints = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).map_err(other)?;
+        for i in 0..endpoints.GetCount().map_err(other)? {
+            let endpoint = endpoints.Item(i).map_err(other)?;
+            if container_of(&endpoint).is_some_and(|id| same(&id, &container)) {
+                return audio_string(endpoint.GetId()).map(Some);
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Check the default playback endpoint itself, never another device's volume.
@@ -682,6 +756,40 @@ mod tests {
 
     const SINK: &str = r"\\?\BTHENUM#{0000110B-0000-1000-8000-00805F9B34FB}_VID&0001004c#1";
     const HF: &str = r"\\?\BTHHFENUM#BthHFPAudio#1";
+
+    #[test]
+    #[ignore = "temporarily switches Windows inputs on an idle PC with WAIR_TEST_INPUT_ADDRESS set"]
+    fn live_virtual_mic_input_round_trip() {
+        use crate::default_input::DefaultInput;
+        use windows::Win32::Media::Audio::{eCommunications, eMultimedia};
+        let address = u64::from_str_radix(&std::env::var("WAIR_TEST_INPUT_ADDRESS").unwrap(), 16).unwrap();
+        let id = virtual_mic_input(address).unwrap().expect("pair's active Headset");
+        assert_eq!(virtual_mic_input(address ^ 1).unwrap(), None);
+        let devices = enumerator().unwrap();
+        // SAFETY: live COM objects on an initialized thread. Only inspect endpoints and sessions.
+        unsafe {
+            let endpoints = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).unwrap();
+            for i in 0..endpoints.GetCount().unwrap() {
+                let endpoint = endpoints.Item(i).unwrap();
+                let manager: IAudioSessionManager2 = endpoint.Activate(CLSCTX_ALL, None).unwrap();
+                let sessions = manager.GetSessionEnumerator().unwrap();
+                for j in 0..sessions.GetCount().unwrap() {
+                    assert_ne!(sessions.GetSession(j).unwrap().GetState().unwrap(), AudioSessionStateActive, "recording in progress");
+                }
+            }
+        }
+        let read = || [eConsole, eMultimedia, eCommunications].map(|role| default_input(role).unwrap().expect("current input"));
+        let before = read();
+        assert!(before.iter().all(|old| *old != id && input_active(old).unwrap()), "select a different input first");
+        let mut input = DefaultInput::capture();
+        input.follow(address ^ 1);
+        assert_eq!(read(), before, "wait for the matching Headset");
+        input.follow(address);
+        let connected = read();
+        drop(input);
+        assert_eq!(read(), before, "restore the exact previous endpoint for each role");
+        assert!(connected.iter().all(|selected| *selected == id), "all roles should use the pair's Headset");
+    }
 
     #[test]
     fn only_a_known_unplugged_audio_sink_can_request_reconnect() {

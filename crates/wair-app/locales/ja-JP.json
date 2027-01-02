@@ -509,6 +509,8 @@
     "windows.latencyMicDesc": "アプリがマイクを開いた瞬間から使えます。",
     "windows.latencyMicNote": "マイクが動作し続けるため、AirPodsのバッテリー消費が増えることがあります。",
     "windows.latencyMicHdNote": "音声はモノラルのままで、AirPodsのバッテリー消費が増えることがあります。",
+    "windows.autoSwitchInput": "入力デバイスを自動で切り替える",
+    "windows.autoSwitchInputDesc": "AirPods の接続時にヘッドセットを Windows の既定の入力デバイスに設定し、切断時に元のデバイスに戻します。",
     "windows.startup": "Windowsの起動時に開始",
     "windows.startupDesc": "サインインすると、通知領域で起動します。",
     "windows.theme": "テーマ",

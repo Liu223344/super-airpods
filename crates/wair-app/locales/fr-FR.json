@@ -509,6 +509,8 @@
     "windows.latencyMicDesc": "Le micro est actif dès qu'une app l'ouvre.",
     "windows.latencyMicNote": "Le micro reste actif, ce qui peut consommer plus de batterie sur vos AirPods.",
     "windows.latencyMicHdNote": "Le son reste mono et vos AirPods peuvent consommer plus de batterie.",
+    "windows.autoSwitchInput": "Changer automatiquement de micro",
+    "windows.autoSwitchInputDesc": "Utiliser le micro du casque par défaut dans Windows à la connexion des AirPods. Rétablir le micro précédent à la déconnexion.",
     "windows.startup": "Démarrer avec Windows",
     "windows.startupDesc": "S’ouvre dans la zone de notification quand vous vous connectez.",
     "windows.theme": "Thème",

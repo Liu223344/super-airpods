@@ -509,6 +509,8 @@
     "windows.latencyMicDesc": "Ihr Mikrofon ist bereit, sobald eine App es öffnet.",
     "windows.latencyMicNote": "Das Mikrofon bleibt aktiv, dadurch kann der Batterieverbrauch der AirPods steigen.",
     "windows.latencyMicHdNote": "Der Ton bleibt mono, und die AirPods können mehr Akku verbrauchen.",
+    "windows.autoSwitchInput": "Eingabegerät automatisch wechseln",
+    "windows.autoSwitchInputDesc": "Beim Verbinden der AirPods das Headset als Windows-Standardeingabe verwenden. Beim Trennen das vorherige Eingabegerät wiederherstellen.",
     "windows.startup": "Mit Windows starten",
     "windows.startupDesc": "Wird bei der Anmeldung im Infobereich geöffnet.",
     "windows.theme": "Design",
