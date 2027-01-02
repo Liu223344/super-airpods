@@ -54,7 +54,7 @@ use i18n::{t, tf};
 use popup::Demo;
 use ui::{blue, label, surface};
 use wair_core::device::{Battery, BatteryStatus, ListeningMode};
-use wair_core::settings::Capabilities;
+use wair_core::settings::{Capabilities, SettingsStore};
 
 const APP_TITLE: &str = concat!("Super Airpods ", env!("CARGO_PKG_VERSION"));
 const APP_ID: &str = "org.wair-pods.app";
@@ -675,7 +675,7 @@ fn demo_state() -> State {
         }],
         mic: demo_mic(),
         mixer: demo_mixer(),
-        prefs: backend::Prefs { heart_ear: Default::default(), case_popup: true, connect_on_open: false, heart_overlay: Default::default(), language: "system".into(), startup: false, first_run: false, theme: theme_arg(), hotkeys: Default::default() },
+        prefs: backend::Prefs { case_popup: true, language: "system".into(), theme: theme_arg(), ..Default::default() },
         attached: Some(address),
         live: Some(Live {
             caps: model.capabilities,
@@ -928,9 +928,9 @@ fn demo_mic() -> backend::MicView {
 /// unplugged.
 fn demo_mixer() -> backend::MixerView {
     use wair_audio::mixer::MixerState;
-    let item = |id: &str, name: &str, input: bool, state: MixerState, on: bool, volume: i32| backend::MixerItem {
+    let item = |id: &str, label: &str, input: bool, state: MixerState, on: bool, volume: i32| backend::MixerItem {
         id: id.into(),
-        name: name.into(),
+        name: t(label),
         input,
         state,
         on,
@@ -942,13 +942,13 @@ fn demo_mixer() -> backend::MixerView {
         hide_disconnected: false,
         hide_disabled: false,
         devices: vec![
-            item("in-usb", "Microphone (USB Audio Device)", true, MixerState::Active, true, 80),
-            item("in-wair", "super-airpods Microphone", true, MixerState::Active, false, 100),
-            item("in-line", "Line In (Realtek Audio)", true, MixerState::Unplugged, false, 100),
-            item("in-mix", "Stereo Mix (Realtek Audio)", true, MixerState::Disabled, false, 100),
-            item("out-usb", "Headphones (USB DAC)", false, MixerState::Active, false, 100),
-            item("out-speakers", "Speakers (Realtek Audio)", false, MixerState::Active, true, 45),
-            item("out-hdmi", "Monitor (HDMI Audio)", false, MixerState::Unplugged, false, 100),
+            item("in-usb", "demo.usbMic", true, MixerState::Active, true, 80),
+            item("in-wair", "demo.appMic", true, MixerState::Active, false, 100),
+            item("in-line", "demo.lineIn", true, MixerState::Unplugged, false, 100),
+            item("in-mix", "demo.stereoMix", true, MixerState::Disabled, false, 100),
+            item("out-usb", "demo.headphones", false, MixerState::Active, false, 100),
+            item("out-speakers", "demo.speakers", false, MixerState::Active, true, 45),
+            item("out-hdmi", "demo.monitor", false, MixerState::Unplugged, false, 100),
         ],
     }
 }
@@ -1004,18 +1004,18 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 // ---- tray -------------------------------------------------------------------------------------
 
 const DEMOS: [(&str, &str, Demo); 5] = [
-    ("demo-case", "Popup demo: case opened", Demo::CaseOpen),
-    ("demo-nearby", "Popup demo: AirPods nearby", Demo::Nearby),
-    ("demo-max", "Popup demo: AirPods Max nearby", Demo::NearbyMax),
-    ("demo-several", "Popup demo: several nearby", Demo::Several),
-    ("demo-fail", "Popup demo: connection fails", Demo::Fails),
+    ("demo-case", "demo.caseOpen", Demo::CaseOpen),
+    ("demo-nearby", "demo.nearby", Demo::Nearby),
+    ("demo-max", "demo.nearbyMax", Demo::NearbyMax),
+    ("demo-several", "demo.several", Demo::Several),
+    ("demo-fail", "demo.fails", Demo::Fails),
 ];
 
 fn tray_menu() -> Vec<TrayItem> {
     let mut items = vec![TrayItem::action("open", t("tray.open")), TrayItem::Separator];
     // The popup demos are for looking at the popups without a pair: `--demo` only.
     if std::env::args().any(|a| a == "--demo") {
-        items.extend(DEMOS.iter().map(|(id, title, _)| TrayItem::action(*id, *title)));
+        items.extend(DEMOS.iter().map(|(id, title, _)| TrayItem::action(*id, t(title))));
         items.push(TrayItem::Separator);
     }
     items.extend([
@@ -1185,8 +1185,15 @@ fn show_demo(demo: Demo) {
 /// Starts the core and feeds its snapshots and failures to the windows.
 /// `--lang <code>` picks the interface language over the settings' one.
 fn lang_arg() -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1).cloned())
+    let mut args = std::env::args().skip(1);
+    args.find(|arg| arg == "--lang")?;
+    let choice = args.next()?;
+    let choice = choice.trim();
+    (!choice.is_empty() && !choice.starts_with('-')).then(|| choice.to_owned())
+}
+
+fn startup_language() -> String {
+    lang_arg().or_else(SettingsStore::preferred_language).unwrap_or_else(|| "system".into())
 }
 
 /// `--theme light|dark|auto` for the demo.
@@ -1232,8 +1239,17 @@ fn start_backend(main: AppHandle<State>) {
 fn main() {
     wair_win::console::attach_parent();
     logging::init();
+    if std::env::args().any(|arg| arg == "--setup-language") {
+        if SettingsStore::preferred_language().is_none()
+            && let Some(language) = lang_arg()
+            && let Err(error) = SettingsStore::save_language(&language)
+        {
+            log::warn!("setup language: {error}");
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--backup-before-uninstall") {
-        i18n::init("system");
+        i18n::init(&startup_language());
         std::process::exit(if history::backup_before_uninstall() { 0 } else { 1 });
     }
     // Title bar, taskbar and Alt+Tab icon of every window opened from here on.
@@ -1275,7 +1291,7 @@ fn main() {
                     }
                 };
                 if !startup && !headless {
-                    i18n::init("system");
+                    i18n::init(&startup_language());
                     wair_win::instance::notice(&t(key));
                 }
                 return;
@@ -1288,6 +1304,9 @@ fn main() {
             Ok(false) => {}
             Err(e) => log::warn!("startup: the C# app's Run value not moved: {e}"),
         }
+    }
+    if !live {
+        i18n::init(&startup_language());
     }
     let make: fn() -> State = if demo { demo_state } else { state };
     let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new(APP_TITLE, (400.0, 880.0), make, view) };
@@ -1378,8 +1397,6 @@ fn main() {
     // Headless snapshots and scenes run without the core, unless asked for with --live.
     if live {
         start_backend(handle.clone());
-    } else {
-        i18n::init(&lang_arg().unwrap_or_else(|| "system".into()));
     }
     // A windowless startup must not depend on the first window's ready callback.
     if !headless && !demo {
