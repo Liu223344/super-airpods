@@ -44,8 +44,8 @@ OutputBaseFilename=super-airpods
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"; LicenseFile: "TERMS.rtf"
-Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; LicenseFile: "TERMS.zh-CN.rtf"
-Name: "zhtw"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"; LicenseFile: "TERMS.zh-TW.rtf"
+Name: "zhcn"; MessagesFile: "Languages\ChineseSimplified.isl"; LicenseFile: "TERMS.zh-CN.rtf"
+Name: "zhtw"; MessagesFile: "Languages\ChineseTraditional.isl"; LicenseFile: "TERMS.zh-TW.rtf"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"; LicenseFile: "TERMS.ja-JP.rtf"
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"; LicenseFile: "TERMS.ko-KR.rtf"
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"; LicenseFile: "TERMS.de-DE.rtf"

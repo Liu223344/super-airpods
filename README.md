@@ -191,7 +191,9 @@ CLI 和 MCP 的帮助、错误及工具说明按以下优先级选择语言：`-
 
 ## 从源码构建
 
-使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。打包安装程序还需要包含上述语言文件的 Inno Setup 6 或 7。详细依赖见[构建说明](README.en.md#building-from-source)。
+使用 Windows x64、Rust stable MSVC 工具链和 Windows SDK。详细依赖见[构建说明](README.en.md#building-from-source)。
+
+打包需要 Inno Setup 6（如 6.7.3）或 7。仓库[自带简繁中文语言文件](installer/Languages/README.md)，无需手动安装。请保留编译器自带的英文、日文、韩文、德文、法文、西班牙文和意大利文语言文件。`build.ps1` 会在构建前优先查找文件齐全的 7，再查找 6；如果都不可用，会列出缺失文件。
 
 ```powershell
 git clone https://github.com/Liu223344/super-airpods.git

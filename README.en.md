@@ -186,7 +186,9 @@ Available tools include `list_devices`, `get_status`, `get_battery`, `connect`, 
 
 ## Building from source
 
-Use Windows x64, stable Rust with the MSVC toolchain, the Windows SDK and Inno Setup 6 or 7 with the language files listed above. The packaging script builds the native audio libraries and downloads the required models.
+Use Windows x64, stable Rust with the MSVC toolchain and the Windows SDK. The packaging script builds the native audio libraries and downloads the required models.
+
+Packaging requires Inno Setup 6 (e.g. 6.7.3) or 7. The repository [includes the Simplified and Traditional Chinese translations](installer/Languages/README.md). Keep the English, Japanese, Korean, German, French, Spanish and Italian files that ship with the compiler. Before building, `build.ps1` looks for a complete installation of 7, then 6, and lists missing files if neither is usable.
 
 ```powershell
 git clone https://github.com/Liu223344/super-airpods.git
