@@ -5,12 +5,18 @@
 ; Fetched by ..\native\fetch-usbip.ps1 into ..\.build\deps.
 #define UsbipSetup "USBip-0.9.8.1-x64.exe"
 
+#ifdef TestBuild
+  #define DisplayVersion "test"
+#else
+  #define DisplayVersion AppVersion
+#endif
+
 [Setup]
 ; The AppId of the C# versions (WPods 0.4.x and older), so this updates them in place.
 AppId={{08E1B0A8-4D58-46F6-B9EC-006F5CC3A69F}
 AppName=super-airpods
 AppVersion={#AppVersion}
-AppVerName=super-airpods {#AppVersion}
+AppVerName=super-airpods {#DisplayVersion}
 AppPublisher=super-airpods
 AppPublisherURL=https://github.com/Liu223344/super-airpods
 AppSupportURL=https://github.com/Liu223344/super-airpods/issues
@@ -18,7 +24,7 @@ AppUpdatesURL=https://github.com/Liu223344/super-airpods/releases
 AppCopyright=Copyright (C) 2026 fpndev (rimjoeh) <rimjoeh@gmail.com>; modifications (C) 2026 Yurcek
 ShowLanguageDialog=yes
 VersionInfoVersion={#AppVersion}
-UninstallDisplayName=super-airpods {#AppVersion}
+UninstallDisplayName=super-airpods {#DisplayVersion}
 UninstallDisplayIcon={app}\wair-pods.exe
 DefaultDirName={autopf}\wair-pods
 DisableProgramGroupPage=yes
@@ -583,8 +589,8 @@ Type: files; Name: "{app}\drivers\installed.txt"
 Type: filesandordirs; Name: "{commonappdata}\WPods\updates"
 
 [Icons]
-Name: "{autoprograms}\super-airpods"; Comment: "super-airpods {#AppVersion}"; Filename: "{app}\wair-pods.exe"
-Name: "{autodesktop}\super-airpods"; Comment: "super-airpods {#AppVersion}"; Filename: "{app}\wair-pods.exe"; Tasks: desktopicon
+Name: "{autoprograms}\super-airpods"; Comment: "super-airpods {#DisplayVersion}"; Filename: "{app}\wair-pods.exe"
+Name: "{autodesktop}\super-airpods"; Comment: "super-airpods {#DisplayVersion}"; Filename: "{app}\wair-pods.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\wair-pods.exe"; Parameters: "--setup-language --lang {cm:Locale}"; Check: IsFirstInstall; Flags: runasoriginaluser waituntilterminated skipifsilent
