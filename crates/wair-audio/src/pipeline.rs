@@ -385,6 +385,8 @@ pub(crate) struct Inner {
     me: Weak<Inner>,
     host: Arc<dyn MicHost>,
     output: Arc<dyn MicOutput>,
+    // Serialize name publication with unplug without holding state during pipe callbacks.
+    device_update: Mutex<()>,
     deps: Deps,
     state: Mutex<State>,
     /// Wakes the timer thread (with `state`).
@@ -453,6 +455,7 @@ impl MicPipeline {
                 me: me.clone(),
                 host,
                 output: make_output(on_state),
+                device_update: Mutex::new(()),
                 deps,
                 state: Mutex::new(State {
                     session: None,
@@ -519,6 +522,9 @@ impl MicPipeline {
             threads.push(spawn("mic timers", Inner::run_timers));
             threads.push(spawn("mic writes", Inner::run_writer));
         }
+        // The service may have restored the previous process's USB mic on startup.
+        // Cache the empty device too, so a pipe reconnect cannot resurrect it.
+        inner.output.clear_device();
         inner.output.open();
         Self { inner, threads: Mutex::new(threads) }
     }
@@ -645,6 +651,7 @@ impl Drop for MicPipeline {
         for t in lock(&self.threads).drain(..) {
             let _ = t.join();
         }
+        inner.output.clear_device();
     }
 }
 
@@ -743,10 +750,22 @@ impl Inner {
             // decoder, partially assembled frame and loaded processing stages.
             if st.session.as_ref().is_none_or(|s| s.address() != address) { return; }
             st.session = None;
+            st.name_due = None;
+            st.timer_due = None;
+            st.poll_due = None;
             self.attached.store(0, Ordering::SeqCst);
             st.keep_on = false;
             self.reset_hands_free_locked(&mut st);
             self.update_status_locked(&mut st, "session detached");
+        }
+        // A name timer already in flight must finish before the last device message.
+        // A newer attach owns its own mic and must not be cleared by this detach.
+        {
+            let _update = lock(&self.device_update);
+            let detached = self.lock().session.is_none();
+            if detached {
+                self.output.clear_device();
+            }
         }
         log::info!(target: "mic", "session {} detached", mac::format(address));
         let (done, reset) = mpsc::channel();
@@ -792,6 +811,7 @@ impl Inner {
     /// stream or HD voice, "HD" in its name for a model without the stereo mic. The lock is never
     /// held while calling into the virtual mic.
     fn set_mic_device(&self, allow_pair_name: bool) {
+        let _update = lock(&self.device_update);
         let (session, pair_name, has_mic, stereo_mic) = {
             let st = self.lock();
             (st.session.clone(), st.pair_name.clone(), st.stereo_mic || st.hd_voice, st.stereo_mic)
