@@ -408,8 +408,11 @@ fn feature_row(live: &Live, f: Feature, cap: u32, title: &str, desc: &str) -> Op
 }
 
 /// The feature switches; `max` picks the AirPods Max wording.
-pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
+pub fn features(s: &State, live: &Live, max: bool, p: &Pal) -> Option<El> {
     let mut rows = vec![spatial_audio_row(live, p)];
+    if live.spatial_mode != SpatialMode::Off || live.tracking_starting {
+        rows.push(spatial_mixer(s, p));
+    }
     rows.extend(
         FEATURES.iter()
             .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc })),
@@ -454,7 +457,6 @@ fn spatial_audio_row(live: &Live, p: &Pal) -> El {
     if live.spatial_mode != SpatialMode::Off {
         let status = match live.spatial_status {
             SpatialStatus::Idle => "spatial.idle",
-            SpatialStatus::SystemActive => "spatial.activeSystem",
             SpatialStatus::Active => "spatial.active",
             SpatialStatus::Unsupported => "spatial.unsupported",
             SpatialStatus::Failed => "spatial.failed",
@@ -1256,6 +1258,48 @@ fn mixer_shown(m: &MixerView, d: &MixerItem) -> bool {
     if d.state == MixerState::Disabled { !m.hide_disabled } else { !m.hide_disconnected }
 }
 
+fn mixer_switch(enabled: bool) -> El {
+    switch_row("mixer-enabled", &t("mixer.enabled"), Some(&t("mixer.enabledDesc")), enabled, move |s| {
+        s.snap.mixer.enabled = !enabled;
+        command(move |c| c.set_mixer_enabled(!enabled));
+    })
+}
+
+/// Share the full mixer's picks, volume sliders and playback switch. Opening
+/// spatial audio never starts capture or changes the Windows output device.
+fn spatial_mixer(s: &State, p: &Pal) -> El {
+    let mixer = &s.snap.mixer;
+    let expanded = s.open_settings.contains("spatial-details");
+    let details = t("spatial.details");
+    let mut panel = col().key("spatial-mixer").w_full().py(6.0)
+        .child(row().w_full().px(16.0).gap(10.0).center_y()
+            .child(text(t("mixer.title")).font(TextStyle::new(15.0, 600.0)).color(p.ink).grow(1.0).wrap())
+            .child(row().key("spatial-details").role("button").label(t("spatial.more"))
+                .help(details.clone()).min_h(32.0).center_y()
+                .on_press(|s: &mut State| {
+                    if !s.open_settings.remove("spatial-details") { s.open_settings.insert("spatial-details"); }
+                })
+                .child(label(&t("spatial.more"), 13.0, 600.0, blue()))));
+    let note = |value: String| text(value).font(TextStyle::new(13.0, 450.0)).color(p.label2).wrap().px(16.0);
+    if expanded { panel = panel.child(note(details)); }
+    if mixer.available {
+        panel = panel.child(mixer_switch(mixer.enabled));
+        let has_output = mixer.devices.iter().any(|d| !d.input && d.state == MixerState::Active);
+        panel = panel.child(note(t(if has_output { "spatial.route" } else { "spatial.noOutput" })));
+        // Include selected inputs so the user can see what enabling playback will start.
+        for device in mixer.devices.iter().filter(|d| d.on || (!d.input && d.state == MixerState::Active)) {
+            panel = panel.child(mixer_row(device));
+        }
+        panel = panel.child(row().key("spatial-windows-mixer").w_full().min_h(38.0).px(16.0).center_y()
+            .role("button").label(t("spatial.windowsMixer"))
+            .on_press(|_: &mut State| launch("ms-settings:apps-volume"))
+            .child(text(t("spatial.windowsMixer")).font(TextStyle::new(13.0, 600.0)).color(blue()).wrap()));
+    } else {
+        panel = panel.child(note(t("mixer.unavailable")));
+    }
+    panel.child(nav_row("spatial-full-mixer", &t("spatial.allSources"), None, Page::SpatialMixer))
+}
+
 /// One endpoint: its tick, and its volume while ticked.
 fn mixer_row(d: &MixerItem) -> El {
     let active = d.state == MixerState::Active;
@@ -1336,10 +1380,7 @@ pub fn mixer(m: &MixerView, p: &Pal) -> Vec<El> {
             .child(text(t("mixer.unavailable")).font(TextStyle::new(13.0, 500.0)).color(ui::ink().alpha(0.75)).wrap().grow(1.0).min_w(0.0)));
     }
     let enabled = m.enabled;
-    out.extend(group("mixer-on", None, vec![switch_row("mixer-enabled", &t("mixer.enabled"), Some(&t("mixer.enabledDesc")), enabled, move |s| {
-        s.snap.mixer.enabled = !enabled;
-        command(move |c| c.set_mixer_enabled(!enabled));
-    })], p));
+    out.extend(group("mixer-on", None, vec![mixer_switch(enabled)], p));
     if m.available { out.push(equalizer(m, p)); }
     let (disconnected, disabled) = (!m.hide_disconnected, !m.hide_disabled);
     out.extend(group("mixer-filters", None, vec![

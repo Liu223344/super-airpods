@@ -1501,9 +1501,6 @@ begin
     // The old service still runs from the renamed files: restart it as the new one.
     StopService;
     RunUpdateSteps;
-    // The service preflights signatures and paired A2DP endpoints before pausing audio.
-    if not RunService(ExpandConstant('{app}\' + ServiceExe), '--spatial-install') then
-      Log('System spatial audio unavailable. The app mixer remains available.');
     // From the C# version, a failure leaves the service pointing at the removed WPods.Service.exe with the adapter on
     // WinUSB: the old service then goes, so Bluetooth works on Windows' own driver until Setup runs again.
     if not InstallService and LegacyStopped then
@@ -1655,9 +1652,6 @@ begin
     RemoveSettings := SuppressibleMsgBox(L('RemoveSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
     StopApps;
     LogBluetoothDevices('uninstall: before');
-    // Restore the endpoint effects before the service executable is moved or deleted.
-    if not RunService(ExpandConstant('{app}\' + ServiceExe), '--spatial-uninstall') then
-      Log('Could not remove the spatial APO. Endpoint backups retained for retry.');
     // The service (and Bluetooth through it) keeps running until the end; if its files cannot be kept for that, it
     // goes now, before [UninstallRun] and the files.
     ServiceKeptForLater := KeepServiceForLater;

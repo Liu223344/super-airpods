@@ -21,18 +21,6 @@ OpenAL Soft 1.25.2
   Data:      Default HRTF based on MIT KEMAR measurements, http://sound.media.mit.edu/resources/KEMAR.html
   Use:       All spatial rendering (virtual speakers, HRTF, interpolation, mixing). WPods only feeds
              OpenAL Soft a listener orientation; it contains no spatial audio algorithm of its own.
-             The same adapter serves the app's mixer (wair_openal.dll) and the native endpoint
-             effect below (wair_spatial_apo.dll), which loads wair_openal.dll from its own folder.
-
-virtual-surround-sound (native Windows APO integration reference)
-  Files:     wair_spatial_apo.dll (WPods' own native Audio Processing Object, loaded by audiodg.exe)
-  Copyright: Copyright (c) nnyj and virtual-surround-sound contributors
-  License:   GPL-3.0 (https://github.com/nnyj/virtual-surround-sound)
-  Source:    https://github.com/nnyj/virtual-surround-sound (apo/src/vss_apo.cpp, docs/apo-forwarder-internals.md,
-             apo/install.ps1)
-  Use:       Only the Windows APO COM aggregation rules, class registration layout and endpoint
-             FxProperties activation order were referenced. The audio processing itself is OpenAL
-             Soft through WPods' own adapter; no virtual-surround-sound audio code is compiled in.
 
 LibrePods (AirPods tracking commands and packet recognition adapted to Rust, orientation reference)
   Copyright: Copyright (C) 2025 LibrePods contributors

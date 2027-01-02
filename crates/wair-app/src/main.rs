@@ -91,6 +91,7 @@ enum Page {
     Legal,
     Pair,
     Mixer,
+    SpatialMixer,
     AudioSources,
     SpatialDiag,
     MicModes,
@@ -110,7 +111,7 @@ impl Page {
             Page::Language => Some("lang.title"),
             Page::Legal => Some("legal.title"),
             Page::Pair => Some("pair.title"),
-            Page::Mixer => Some("mixer.title"),
+            Page::Mixer | Page::SpatialMixer => Some("mixer.title"),
             Page::AudioSources => Some("sources.title"),
             Page::SpatialDiag => Some("spatial.diag.title"),
             Page::MicModes => Some("mic.modes"),
@@ -613,7 +614,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Page::Hotkeys, ..) => content = content.children(pages::hotkeys(&s.snap.prefs, &s.snap.pairs, limited, s.recording, &p)),
         (Page::Language, ..) => content = content.children(pages::language(&s.snap.prefs, &p)),
         (Page::Legal, ..) => content = content.children(pages::legal(&p)),
-        (Page::Mixer, ..) => content = content.children(pages::mixer(&s.snap.mixer, &p)),
+        (Page::Mixer | Page::SpatialMixer, ..) => content = content.children(pages::mixer(&s.snap.mixer, &p)),
         (Page::AudioSources, ..) => content = content.children(pages::audio_sources(&s.snap, &p)),
         (Page::SpatialDiag, _, live) => content = content.children(pages::spatial_diag(&s.snap, live, &p)),
         (Page::MicModes, d, _) => content = content.children(pages::mic_modes(&s.snap.mic, d, &p)),
@@ -626,7 +627,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 content = content
                     .children(noise_control(s, w - 2.0 * MARGIN, &p))
                     .children(pages::mic(d, live, &s.snap.mic, &p))
-                    .children(pages::features(live, max, &p));
+                    .children(pages::features(s, live, max, &p));
             }
             content = content.children(pages::more(live.filter(|_| !limited), limited, &p));
         }

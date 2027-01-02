@@ -15,7 +15,6 @@ mod registry;
 mod rfcomm;
 mod session_launcher;
 mod setup;
-mod spatial_setup;
 mod updater;
 mod usbip;
 mod winusb;

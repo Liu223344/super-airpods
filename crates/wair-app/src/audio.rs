@@ -14,7 +14,7 @@
 //! post to the feeding thread and mark the snapshot, never call back into the pipeline.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -33,7 +33,6 @@ use wair_core::settings::{HostSettings, MicConfig};
 use wair_win::bluetooth::ContainerGuid;
 use wair_win::default_input::DefaultInput;
 use wair_win::pipe::Pipe;
-use wair_win::spatial_pose::Endpoint;
 
 use crate::backend::{self, Toast};
 
@@ -190,8 +189,6 @@ pub struct Media {
     pub keep_alive_failures: Arc<AtomicU32>,
     /// The mic stages loading, for the mic pages' spinners.
     mic_loading: Arc<Mutex<MicLoading>>,
-    /// The endpoint effect reported rendering since the last pose refresh.
-    apo_active: AtomicBool,
     tx: Sender<Feed>,
     worker: Mutex<Option<JoinHandle<()>>>,
     modes: Sender<(Arc<Session>, SpatialMode)>,
@@ -250,7 +247,6 @@ impl Media {
             keep_alive,
             keep_alive_failures: failures,
             mic_loading,
-            apo_active: AtomicBool::new(false),
             tx,
             worker: Mutex::new(None),
         });
@@ -310,9 +306,6 @@ impl Media {
 
     pub fn mic_loading(&self) -> MicLoading { lock(&self.mic_loading).clone() }
 
-    /// Whether the endpoint effect on the pair is rendering (updated by the feeding thread).
-    pub fn apo_active(&self) -> bool { self.apo_active.load(Ordering::Acquire) }
-
     /// Sends the mic's STOP before an intentional detach and waits for it: AirPods cut off
     /// mid-stream may reconnect on their own.
     pub fn stop_mic_stream(&self) {
@@ -334,17 +327,14 @@ impl Media {
         let mut fed: Option<Attached> = None;
         // Limited mode's pair, fed to the mixer and the keep-alive only.
         let mut linked: Option<u64> = None;
-        // The endpoint effect on the attached pair, once enabled. Owned here so the mapping
-        // drops (and the effect lets audio pass) on this thread.
-        let mut spatial = Endpoint::default();
         let mut tracking_live = false;
-        // How long the app waits for head motion before refreshing the effect's pose.
+        // Check for a stalled sensor even when the device stops sending events.
         const POSE_TICK: Duration = Duration::from_millis(500);
         let mut next_tick = Instant::now() + POSE_TICK;
         loop {
             if Instant::now() >= next_tick {
                 if let Some(pair) = &fed {
-                    self.spatial_tick(pair.address, &mut spatial, &mut tracking_live);
+                    self.spatial_tick(pair.address, &mut tracking_live);
                 }
                 next_tick = Instant::now() + POSE_TICK;
             }
@@ -366,8 +356,6 @@ impl Media {
                     if address == Some(a) {
                         fed = None;
                         self.mixer.set_spatial_pose(None);
-                        self.apo_active.store(false, Ordering::Release);
-                        spatial = Endpoint::default();
                         tracking_live = false;
                     }
                     // Waits for the mic thread to reset, so the next attach starts clean.
@@ -381,7 +369,7 @@ impl Media {
                     if address != Some(pose_address) {
                         continue;
                     }
-                    self.spatial_tick(pose_address, &mut spatial, &mut tracking_live);
+                    self.spatial_tick(pose_address, &mut tracking_live);
                 }
                 Feed::Changed(a, change) => {
                     if address != Some(a) {
@@ -457,24 +445,15 @@ impl Media {
         }
     }
 
-    /// Hands the listener pose to the endpoint effect on the pair, which then renders every
-    /// stereo stream Windows sends there. Only acknowledged rendering replaces the mixer.
-    fn spatial_tick(&self, address: u64, spatial: &mut Endpoint, tracking_live: &mut bool) {
+    fn spatial_tick(&self, address: u64, tracking_live: &mut bool) {
         let Some(core) = backend::get() else { return };
         let Some(session) = core.session().filter(|s| s.address() == address) else { return };
         let (mode, zero) = core.spatial_settings();
         let raw = session.fresh_head_pose();
         let live = mode == SpatialMode::HeadTracked && raw.is_some();
         let pose = listener_pose(mode, raw, zero);
-        // Dropping the mapping writes Off. Keep the first publication alive until the
-        // next audio callback can acknowledge it, even when the frame count is zero.
-        let ready = pose.is_some() && spatial.ready(address);
-        let rendering = ready && pose.is_some_and(|p| spatial.publish(p));
-        if pose.is_none() {
-            *spatial = Endpoint::default();
-        }
-        self.mixer.set_spatial_pose(pose.filter(|_| !rendering));
-        if self.apo_active.swap(rendering, Ordering::AcqRel) != rendering || *tracking_live != live {
+        self.mixer.set_spatial_pose(pose);
+        if *tracking_live != live {
             *tracking_live = live;
             core.mark();
         }

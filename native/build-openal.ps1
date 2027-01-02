@@ -21,8 +21,6 @@ lib /nologo /machine:x64 /name:soft_oal.dll "/def:$sdk\libs\Win64\OpenAL32.def" 
 if ($LASTEXITCODE) { throw 'OpenAL import library failed' }
 cl /nologo /LD /O2 /MT /EHsc /std:c++20 /guard:cf /Brepro "/I$sdk\include" "/Fo$obj\openal.obj" "$PSScriptRoot\openal.cc" "$obj\soft_oal.lib" /link /guard:cf "/out:$obj\wair_openal.dll" "/implib:$obj\wair_openal.lib"
 if ($LASTEXITCODE) { throw 'OpenAL adapter build failed' }
-cl /nologo /LD /O2 /MT /EHsc /std:c++20 /guard:cf /Brepro "/Fo$obj\spatial_apo.obj" "$PSScriptRoot\spatial_apo.cpp" advapi32.lib ole32.lib /link /guard:cf "/DEF:$PSScriptRoot\spatial_apo.def" "/out:$obj\wair_spatial_apo.dll" "/implib:$obj\wair_spatial_apo.lib"
-if ($LASTEXITCODE) { throw 'Spatial APO build failed' }
-Copy-Item "$sdk\bin\Win64\soft_oal.dll", "$obj\wair_openal.dll", "$obj\wair_spatial_apo.dll" $bin -Force
+Copy-Item "$sdk\bin\Win64\soft_oal.dll", "$obj\wair_openal.dll" $bin -Force
 Copy-Item "$sdk\COPYING" "$bin\OpenAL-COPYING.txt" -Force
 Copy-Item "$sdk\LICENSE-pffft" "$bin\OpenAL-LICENSE-pffft.txt" -Force

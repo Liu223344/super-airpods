@@ -13,8 +13,6 @@ use crate::models::catalog;
 pub enum SpatialStatus {
     #[default]
     Idle,
-    /// The endpoint effect renders every stream to the pair.
-    SystemActive,
     Active,
     Unsupported,
     Failed,

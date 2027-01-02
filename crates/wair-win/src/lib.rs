@@ -46,7 +46,6 @@ pub mod power;
 pub mod runtime;
 pub mod service_status;
 pub mod sound;
-pub mod spatial_pose;
 pub mod spatial_diag;
 pub mod startup;
 pub mod uninstall;

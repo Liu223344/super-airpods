@@ -341,9 +341,9 @@ pub enum Toast {
     BluetoothOff,
     DisconnectFailed,
     NoResponse,
-    SpatialModeFailed,
     /// Windows refused the low-latency keep-alive's sound.
     LowLatencyFailed,
+    SpatialModeFailed,
     /// The mic became a Problem while an app captures; its fault code.
     MicFailed(Option<&'static str>),
     /// A mic model or enhancement failed to load ("M4" file missing or damaged, "M0").
@@ -876,11 +876,7 @@ impl Core {
                     live.head_pose = s.fresh_head_pose();
                 }
                 if live.spatial_mode != SpatialMode::Off {
-                    live.spatial_status = match self.media() {
-                        Some(m) if m.apo_active() => SpatialStatus::SystemActive,
-                        Some(m) => m.mixer.spatial_status(),
-                        None => SpatialStatus::Failed,
-                    };
+                    live.spatial_status = self.media().map_or(SpatialStatus::Failed, |m| m.mixer.spatial_status());
                 }
                 live
             })

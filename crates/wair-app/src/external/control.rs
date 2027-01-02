@@ -146,13 +146,13 @@ mod tests {
         live.spatial_mode = wair_core::device::SpatialMode::Fixed;
         live.tracking_starting = true;
         live.head_pose = None;
-        live.spatial_status = wair_audio::mixer::SpatialStatus::SystemActive;
+        live.spatial_status = wair_audio::mixer::SpatialStatus::Active;
         let state = status(&snap, false);
         assert_eq!(state["listeningMode"], "adaptive");
         assert_eq!(state["spatialMode"], "fixed");
         assert_eq!(state["spatialStarting"], true);
         assert_eq!(state["spatialTrackingLive"], false);
-        assert_eq!(state["spatialSystemActive"], true);
+        assert_eq!(state["spatialMixerActive"], true);
         snap.attached = None;
         assert_eq!(status(&snap, true)["connected"], false);
         assert!(status(&snap, true).get("battery").is_none());

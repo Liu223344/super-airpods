@@ -37,7 +37,7 @@ const DISPLAY_NAME: &str = "super-airpods Bluetooth Service";
 const DESCRIPTION: &str = "Runs the Bluetooth adapter for super-airpods, including the AirPods control channel and microphone.";
 /// The service's state under HKLM (`RadioDriver.StateKey`).
 pub const STATE_KEY: &str = r"SOFTWARE\WPods\Service";
-pub const USAGE: &str = "usage: wair-service.exe [--install | --stop | --uninstall | --restore-native | --replug | --guard | --status | --spatial-install | --spatial-uninstall | --spatial-status]";
+pub const USAGE: &str = "usage: wair-service.exe [--install | --stop | --uninstall | --restore-native | --replug | --guard | --status]";
 /// How long `--install` waits for the service to run, and `--stop` for it to stop.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -113,12 +113,6 @@ pub enum Command {
     /// `--guard`: the SCM's third-failure action.
     Guard,
     Status,
-    /// `--spatial-install`: attach the spatial APO to the AirPods stereo render endpoint.
-    SpatialInstall,
-    /// `--spatial-uninstall`: restore the endpoint's original effects and remove the APO.
-    SpatialUninstall,
-    /// `--spatial-status`: read-only view of the spatial APO installation.
-    SpatialStatus,
     /// No arguments: run as the service.
     Run,
     Usage,
@@ -134,9 +128,6 @@ pub fn parse_command(args: &[String]) -> Command {
         Some("--replug") => Command::Replug,
         Some("--guard") => Command::Guard,
         Some("--status") => Command::Status,
-        Some("--spatial-install") => Command::SpatialInstall,
-        Some("--spatial-uninstall") => Command::SpatialUninstall,
-        Some("--spatial-status") => Command::SpatialStatus,
         None => Command::Run,
         Some(_) => Command::Usage,
     }
@@ -153,9 +144,6 @@ pub fn main() -> i32 {
         Command::Replug => i32::from(!hooks().replug()),
         Command::Guard => guard(),
         Command::Status => status(),
-        Command::SpatialInstall => spatial_install(),
-        Command::SpatialUninstall => spatial_uninstall(),
-        Command::SpatialStatus => spatial_status(),
         Command::Run => run_service(),
         Command::Usage => {
             eprintln!("{USAGE}");
@@ -427,55 +415,6 @@ fn status() -> i32 {
     0
 }
 
-// System-wide spatial audio (native APO on the AirPods render endpoint)
-
-/// `--spatial-install`: deploy and attach the spatial APO. Requires administrator.
-fn spatial_install() -> i32 {
-    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let Some(dir) = dir else {
-        eprintln!("spatial: cannot locate the executable directory");
-        return 1;
-    };
-    match crate::spatial_setup::install(&dir) {
-        Ok(()) => {
-            println!("spatial: installed on the AirPods stereo render endpoint");
-            0
-        }
-        Err(e) => {
-            eprintln!("spatial: install failed: {e}");
-            1
-        }
-    }
-}
-
-/// `--spatial-uninstall`: restore the endpoint's original effects and remove the APO.
-fn spatial_uninstall() -> i32 {
-    match crate::spatial_setup::uninstall() {
-        Ok(()) => {
-            println!("spatial: uninstalled");
-            0
-        }
-        Err(e) => {
-            eprintln!("spatial: uninstall failed: {e}");
-            1
-        }
-    }
-}
-
-/// `--spatial-status`: read-only view; never writes or restarts anything.
-fn spatial_status() -> i32 {
-    match crate::spatial_setup::status() {
-        crate::spatial_setup::Status::NotInstalled => println!("spatial: not installed"),
-        crate::spatial_setup::Status::Ready => println!("spatial: registered, no endpoint attached"),
-        crate::spatial_setup::Status::Active(ids) => {
-            for id in ids {
-                println!("spatial: active on {id}");
-            }
-        }
-    }
-    0
-}
-
 // SCM (ServiceController)
 
 /// `InvalidOperationException` (not installed, refused) or `TimeoutException`.
@@ -732,9 +671,6 @@ mod tests {
         assert_eq!(parse(&["--replug"]), Command::Replug);
         assert_eq!(parse(&["--guard"]), Command::Guard);
         assert_eq!(parse(&["--status", "extra"]), Command::Status);
-        assert_eq!(parse(&["--spatial-install"]), Command::SpatialInstall);
-        assert_eq!(parse(&["--spatial-uninstall"]), Command::SpatialUninstall);
-        assert_eq!(parse(&["--spatial-status"]), Command::SpatialStatus);
         assert_eq!(parse(&["--no-start", "--install"]), Command::Usage);
         assert_eq!(parse(&["--INSTALL"]), Command::Usage);
         assert_eq!(parse(&["status"]), Command::Usage);

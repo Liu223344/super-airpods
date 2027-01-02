@@ -63,7 +63,7 @@ pub fn state_json(snap: &Snapshot) -> Value {
         "spatialMode": live.spatial_mode,
         "spatialStarting": live.tracking_starting,
         "spatialTrackingLive": live.head_pose.is_some(),
-        "spatialSystemActive": live.spatial_status == wair_audio::mixer::SpatialStatus::SystemActive,
+        "spatialMixerActive": live.spatial_status == wair_audio::mixer::SpatialStatus::Active,
         "battery": { "left": level(live.left), "right": level(live.right), "case": level(live.case), "headphone": level(live.headphone) },
         "charging": { "left": charging(live.left), "right": charging(live.right), "case": charging(live.case), "headphone": charging(live.headphone) },
         "inEar": { "left": live.left_in_ear, "right": live.right_in_ear },
