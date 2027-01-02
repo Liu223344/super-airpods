@@ -117,6 +117,7 @@ impl Default for HostSettings {
 /// Interface preferences (`ui`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiPrefs {
+    pub heart_ear: crate::device::HeartEar,
     /// "light", "dark" or "auto".
     pub theme: String,
     pub use_accent: bool,
@@ -139,6 +140,7 @@ pub struct UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
+            heart_ear: Default::default(),
             theme: "auto".into(),
             use_accent: false,
             show_case_popup: None,
@@ -605,6 +607,11 @@ impl Reader {
         let d = UiPrefs::default();
         let Some(o) = v.and_then(Value::as_object) else { return d };
         UiPrefs {
+            heart_ear: match Self::opt_string(o, "heartEarPreference").as_deref() {
+                Some("left") => crate::device::HeartEar::Left,
+                Some("right") => crate::device::HeartEar::Right,
+                _ => crate::device::HeartEar::Auto,
+            },
             theme: self.string(o, "theme", &d.theme, "ui"),
             use_accent: self.bool(o, "useAccent", d.use_accent, "ui"),
             show_case_popup: self.opt_bool(o, "showCasePopup", "ui"),
@@ -918,6 +925,10 @@ fn ui_json(u: &UiPrefs) -> Value {
         ("mixerHideDisabled".into(), u.mixer_hide_disabled.into()),
     ]);
     // Ours only: written once set, so the C# app's files round-trip.
+    if u.heart_ear != crate::device::HeartEar::Auto {
+        let side = if u.heart_ear == crate::device::HeartEar::Left { "left" } else { "right" };
+        map.insert("heartEarPreference".into(), Value::from(side.to_string()));
+    }
     if let Some(on) = u.connect_on_case_open {
         map.insert("connectOnCaseOpen".into(), on.into());
     }

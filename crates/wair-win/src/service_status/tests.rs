@@ -9,6 +9,34 @@ use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE
 use super::*;
 
 #[test]
+fn distinguish_service_failures_from_a_broken_pipe() {
+    assert_eq!(classify(Err(1060), Some(2)), "missing");
+    assert_eq!(classify(Err(5), Some(2)), "denied");
+    assert_eq!(classify(Ok((1, 1067)), Some(2)), "stopped:1067");
+    assert_eq!(classify(Ok((2, 0)), Some(2)), "pending");
+    assert_eq!(classify(Ok((4, 0)), Some(2)), "pipe:2");
+    assert_eq!(classify(Ok((4, 0)), Some(5)), "denied");
+}
+
+#[test]
+fn manual_reconnect_wakes_the_backoff() {
+    let (tx, rx) = mpsc::channel();
+    let client = ServiceStatus::start_with(Box::new(move || {
+        let _ = tx.send(());
+        Err(io::Error::from_raw_os_error(2))
+    }), Box::new(|_| {}));
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let start = Instant::now();
+    while client.state().0 != Some(State::NotRunning) {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(5));
+    }
+    client.reconnect();
+    rx.recv_timeout(Duration::from_millis(800)).unwrap();
+    client.stop();
+}
+
+#[test]
 fn restart_expires_with_boot_even_when_service_did_not_start() {
     assert!(restart_required(true, true, || true));
     assert!(!restart_required(true, true, || false));
@@ -67,6 +95,20 @@ impl Server {
 }
 
 fn next(rx: &mpsc::Receiver<Change>) -> Change { rx.recv_timeout(Duration::from_secs(10)).expect("a change") }
+
+#[test]
+fn silent_initial_connection_times_out() {
+    let name = format!("wair-win-test-{}-silent", std::process::id());
+    let server = Server::new(&name);
+    let (tx, rx) = mpsc::channel();
+    let client = ServiceStatus::start_with(
+        Box::new(move || Pipe::connect_checked(&name, |pid| pid == std::process::id())),
+        Box::new(move |c| { let _ = tx.send(c); }),
+    );
+    server.accept();
+    assert_eq!(next(&rx), Change::State { state: State::NotRunning, detail: "timeout".into() });
+    client.stop();
+}
 
 #[test]
 fn no_startup_update_replays_hd_voice_and_reconnects() {

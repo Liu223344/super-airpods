@@ -1,4 +1,4 @@
-//! Check Super AirPods metadata at startup and on a timer. Only an explicit UpdateNow
+//! Check Super AirPods metadata at startup and on a timer. Only an explicit InstallUpdate
 //! request can authorize the exact release the user saw. Never resume installs on startup.
 
 use std::fmt;
@@ -21,7 +21,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Networking::WinHttp::{
-    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_QUERY_ETAG,
+    URL_COMPONENTS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_QUERY_ETAG,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
     WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
 };
@@ -52,7 +52,8 @@ use crate::session_launcher;
 use crate::setup::STATE_KEY;
 
 const LATEST_RELEASE: &str = "https://api.github.com/repos/Liu223344/super-airpods/releases/latest";
-const ASSET_NAME: &str = "wair-pods-Setup.exe";
+const ASSET_NAME: &str = "super-airpods.exe";
+const LEGACY_ASSET: &str = "wair-pods-Setup.exe";
 /// "version|file|sha256"
 const STAGED_VALUE: &str = "UpdateStaged";
 /// "version|count"
@@ -63,7 +64,8 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60 * 60);
 /// A failed check (e.g. no network yet at Windows start) is retried after this.
 const RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
 /// `HttpClient.Timeout`.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+// Bound time spent waiting for a stalled synchronous read after cancellation.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const ACCEPT: &str = "application/vnd.github+json";
 /// The app's process name.
 const APP_EXE: &str = "wair-pods.exe";
@@ -243,6 +245,7 @@ pub struct Release {
     /// The tag as a trimmed version ("vR.Major.Minor"); `None` when it is not one.
     pub version: Option<Version>,
     pub asset_url: Option<String>,
+    pub size: Option<u64>,
     /// "sha256:<hex>", as GitHub reports it for release assets.
     pub digest: Option<String>,
     pub notes_url: Option<String>,
@@ -252,14 +255,16 @@ impl Release {
     /// The release when it is newer than `installed` and has Setup.
     pub fn available(&self, installed: Version) -> Option<Version> {
         self.version.filter(|&v| {
-            let expected = format!("https://github.com/Liu223344/super-airpods/releases/download/{}/{ASSET_NAME}", self.tag);
-            v > installed && self.asset_url.as_deref() == Some(expected.as_str())
+            v > installed && [ASSET_NAME, LEGACY_ASSET].iter().any(|name| {
+                let expected = format!("https://github.com/Liu223344/super-airpods/releases/download/{}/{name}", self.tag);
+                self.asset_url.as_deref() == Some(expected.as_str())
+            })
                 && verified_source(self.asset_url.as_deref(), self.digest.as_deref()).is_some()
         })
     }
 }
 
-/// Reads `tag_name`, the `wair-pods-Setup.exe` asset's URL and digest, and `html_url`; a
+/// Reads `tag_name`, the preferred installer's URL and digest, and `html_url`; a
 /// missing `tag_name`, `assets` or asset `name` is an error, as in the C#.
 pub fn parse_release(text: &str) -> Result<Release, Error> {
     let root = json::parse(text).map_err(Error::Json)?;
@@ -270,21 +275,28 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
         _ => Version::parse(tag.strip_prefix('v').unwrap_or(&tag)).map(Version::trim),
     };
     let mut asset_url = None;
+    let mut size = None;
     let mut digest = None;
     for asset in root.property("assets")?.array()? {
-        if asset.property("name")?.string()?.as_deref() == Some(ASSET_NAME) {
+        let name = asset.property("name")?.string()?;
+        if matches!(name.as_deref(), Some(ASSET_NAME | LEGACY_ASSET)) {
+            size = match asset.try_property("size")? {
+                Some(json::Value::Number(n)) if *n > 0.0 => Some(*n as u64),
+                _ => None,
+            };
             asset_url = asset.property("browser_download_url")?.string()?;
             digest = match asset.try_property("digest")? {
                 Some(d) => d.string()?,
                 None => None,
             };
+            if name.as_deref() == Some(ASSET_NAME) { break; }
         }
     }
     let notes_url = match root.try_property("html_url")? {
         Some(h) => h.string()?,
         None => None,
     };
-    Ok(Release { tag, version, asset_url, digest, notes_url })
+    Ok(Release { tag, version, asset_url, size, digest, notes_url })
 }
 
 /// The expected SHA-256 (uppercase hex) when the asset may be downloaded: HTTPS only, and no
@@ -404,17 +416,18 @@ impl Response {
         }
     }
 
-    fn copy_to(&self, out: &mut impl Write) -> Result<(), Error> {
+    fn copy_to(&self, out: &mut impl Write, mut proceed: impl FnMut(u64) -> bool) -> Result<bool, Error> {
+        let mut bytes = 0u64;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
+            if !proceed(bytes) { return Ok(false); }
             let mut n = 0u32;
             // SAFETY: the buffer holds its length.
             if unsafe { WinHttpReadData(self.request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) } == 0 {
                 return Err(last_http_error("read"));
             }
-            if n == 0 {
-                return Ok(());
-            }
+            if n == 0 { return Ok(true); }
+            bytes += u64::from(n);
             out.write_all(&buf[..n as usize])?;
         }
     }
@@ -778,8 +791,11 @@ fn launch(staged: &Staged, failed: Box<dyn FnOnce() + Send>) -> bool {
 }
 
 /// A previous version may have staged an installer from another repository.
-/// Invalidate that state before starting the check timer, even on an offline boot.
+/// Never launch pending installers at boot. A subsequent check can recover a matching file.
 pub fn discard_pending_install() {
+    // Preserve a candidate across restarts. It is usable only after a fresh
+    // metadata check against the configured repository and verification of its hash.
+    if staged().is_some_and(|s| s.version > current() && s.file == setup_path(s.version)) { return; }
     if reg_string(STAGED_VALUE).is_some() {
         clear_staged();
         thread::spawn(remove_after_setup);
@@ -852,6 +868,7 @@ impl Timer {
 /// not matching its digest), D3 (Setup failed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateState {
+    pub progress: u8,
     pub status: UpdateStatus,
     pub auto: bool,
     pub checked: bool,
@@ -865,6 +882,7 @@ impl UpdateState {
     pub fn info(&self) -> UpdateInfo {
         UpdateInfo {
             status: self.status,
+            progress: Some(self.progress),
             auto: self.auto,
             checked: self.checked,
             installed: current().to_string(),
@@ -885,6 +903,9 @@ struct Fields {
     error: String,
     status: UpdateStatus,
     working: bool,
+    cancelled: bool,
+    progress: u8,
+    size: Option<u64>,
 }
 
 impl Default for Fields {
@@ -899,6 +920,9 @@ impl Default for Fields {
             error: String::new(),
             status: UpdateStatus::Idle,
             working: false,
+            cancelled: false,
+            progress: 0,
+            size: None,
         }
     }
 }
@@ -909,7 +933,17 @@ struct Inner {
     timer: Mutex<Option<Arc<Timer>>>,
 }
 
-/// Only the update button captures an offer. Timer, retry and CheckUpdate carry None.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action { Check, Download, Install }
+
+fn percent(bytes: u64, size: Option<u64>) -> u8 {
+    // Reserve 100 for a complete file that passed SHA-256 verification.
+    size.filter(|&n| n > 0).map_or(0, |n| ((bytes as u128 * 100 / n as u128).min(99)) as u8)
+}
+
+fn setup_path(version: Version) -> PathBuf { folder().join(format!("super-airpods-{version}.exe")) }
+
+/// Manual actions are tied to a specific offer; timer checks never authorize installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Offer {
     version: Version,
@@ -918,6 +952,22 @@ struct Offer {
 }
 
 impl Fields {
+    fn begin(&mut self, action: Action) -> Option<Option<Offer>> {
+        if self.working || self.status == UpdateStatus::Installing { return None; }
+        let offer = match action {
+            Action::Check => None,
+            Action::Download if self.status == UpdateStatus::Idle => Some(self.offer()?),
+            Action::Install if self.status == UpdateStatus::Ready => Some(self.offer()?),
+            _ => return None,
+        };
+        self.working = true;
+        self.cancelled = false;
+        self.progress = 0;
+        self.error.clear();
+        self.status = if action == Action::Download { UpdateStatus::Downloading } else { UpdateStatus::Checking };
+        Some(offer)
+    }
+
     fn offer(&self) -> Option<Offer> {
         if !self.checked { return None; }
         Some(Offer { version: self.available?, url: self.asset_url.clone()?, digest: self.digest.clone()? })
@@ -931,6 +981,7 @@ impl Fields {
         self.etag = None;
         self.available = None;
         self.asset_url = None;
+        self.size = None;
         self.digest = None;
         self.notes_url = None;
         self.checked = false;
@@ -949,7 +1000,7 @@ impl Updater {
         let weak = Arc::downgrade(&inner);
         let timer = Timer::start(Duration::ZERO, CHECK_INTERVAL, move || match weak.upgrade() {
             Some(inner) => {
-                thread::spawn(move || inner.run(None));
+                inner.spawn_run(Action::Check);
                 true
             }
             None => false,
@@ -960,11 +1011,10 @@ impl Updater {
 
     pub fn state(&self) -> UpdateState { self.inner.state() }
 
-    pub fn check_now(&self) { self.inner.spawn_run(None); }
+    pub fn check_now(&self) { self.inner.spawn_run(Action::Check); }
 
     pub fn update_now(&self) {
-        let offer = lock(&self.inner.fields).offer();
-        self.inner.spawn_run(offer);
+        self.inner.spawn_run(Action::Download);
     }
 }
 
@@ -985,6 +1035,18 @@ impl crate::pipes::UpdateControl for Updater {
     fn check_now(&self) { Updater::check_now(self) }
 
     fn update_now(&self) { Updater::update_now(self) }
+
+    fn cancel_download(&self) {
+        let mut f = lock(&self.inner.fields);
+        if f.status == UpdateStatus::Downloading && f.working {
+            f.cancelled = true;
+            f.status = UpdateStatus::Cancelling;
+            drop(f);
+            (self.inner.changed)();
+        }
+    }
+
+    fn install_update(&self) { self.inner.spawn_run(Action::Install); }
 }
 
 impl Inner {
@@ -992,6 +1054,7 @@ impl Inner {
         let f = lock(&self.fields);
         UpdateState {
             status: f.status,
+            progress: f.progress,
             auto: false,
             checked: f.checked,
             available: f.available,
@@ -1000,9 +1063,10 @@ impl Inner {
         }
     }
 
-    fn spawn_run(self: &Arc<Self>, request: Option<Offer>) {
+    fn spawn_run(self: &Arc<Self>, action: Action) {
+        let Some(request) = lock(&self.fields).begin(action) else { return };
         let me = Arc::clone(self);
-        thread::spawn(move || me.run(request));
+        thread::spawn(move || me.run(action, request));
     }
 
     fn set_status(&self, status: UpdateStatus) {
@@ -1021,53 +1085,79 @@ impl Inner {
         }
     }
 
-    fn run(self: &Arc<Self>, request: Option<Offer>) {
-        {
-            let mut f = lock(&self.fields);
-            if f.working || f.status == UpdateStatus::Installing {
-                return;
-            }
-            f.working = true;
-        }
-        if let Err(e) = self.run_steps(request) {
-            log::warn!(target: "update", "failed: {e}; next try in {} minutes", RETRY_DELAY.as_secs() / 60);
-            let mut f = lock(&self.fields);
-            if f.status == UpdateStatus::Downloading {
-                f.error = "D2".into();
-            } else {
-                f.forget_release();
-                f.error = "D1".into();
-            }
+    fn run(self: &Arc<Self>, action: Action, request: Option<Offer>) {
+        (self.changed)();
+        let result = self.run_steps(action, request);
+        let mut f = lock(&self.fields);
+        if f.cancelled {
+            f.error.clear();
+            f.status = UpdateStatus::Idle;
+            f.progress = 0;
             drop(f);
+            clear_staged();
+            f = lock(&self.fields);
+        } else if let Err(e) = result {
+            log::warn!(target: "update", "failed: {e}");
+            f.error = "D1".into();
+            if action == Action::Check { f.forget_release(); }
+            drop(f);
+            remove_leftovers();
             self.retry_later();
+            f = lock(&self.fields);
         }
-        {
-            let mut f = lock(&self.fields);
-            f.working = false;
-            if f.status != UpdateStatus::Installing {
-                f.status = UpdateStatus::Idle;
-            }
+        if !matches!(f.status, UpdateStatus::Ready | UpdateStatus::Installing) {
+            f.status = UpdateStatus::Idle;
+            f.progress = 0;
         }
+        f.working = false;
+        drop(f);
         (self.changed)();
     }
 
-    fn run_steps(self: &Arc<Self>, request: Option<Offer>) -> Result<(), Error> {
+    fn run_steps(self: &Arc<Self>, action: Action, request: Option<Offer>) -> Result<(), Error> {
         remove_leftovers();
-        self.set_status(UpdateStatus::Checking);
         self.check()?;
-        // A changed version, URL or digest requires a fresh click. Never use an offline
-        // cache as authorization and never turn a failed manual download into a scheduled one.
-        let Some(version) = lock(&self.fields).approved(request) else { return Ok(()) };
-        self.set_status(UpdateStatus::Downloading);
-        let Some(staged) = self.download(version)? else { return Ok(()) };
-        // Where the app runs is recorded before it hears "installing" (it closes at once).
-        record_app_sessions();
-        self.set_status(UpdateStatus::Installing);
-        let me = Arc::clone(self);
-        if !launch(&staged, Box::new(move || me.setup_failed())) {
-            self.setup_failed();
+        let offer = {
+            let f = lock(&self.fields);
+            if f.cancelled || (action != Action::Check && f.approved(request).is_none()) { return Ok(()); }
+            f.offer()
+        };
+        let Some(offer) = offer else { return Ok(()) };
+        let expected = verified_source(Some(&offer.url), Some(&offer.digest));
+        let existing = staged().filter(|s| s.version == offer.version && s.file == setup_path(offer.version)
+            && expected.as_ref() == Some(&s.sha256) && folder_is_own() && !is_link(&s.file));
+        if action == Action::Install {
+            let Some(setup) = existing else { self.set_error("D2"); return Ok(()) };
+            // Only this path can notify the app to exit. launch rehashes under a read lock.
+            record_app_sessions();
+            self.set_status(UpdateStatus::Installing);
+            let me = Arc::clone(self);
+            if !launch(&setup, Box::new(move || me.setup_failed())) { self.setup_failed(); }
+            return Ok(());
+        }
+        let verified = existing.is_some_and(|s| hash_file(&s.file).is_ok_and(|hash| hash == s.sha256));
+        if !verified {
+            if staged().is_some() { clear_staged(); }
+            if action != Action::Download || self.download(offer.version)?.is_none() { return Ok(()); }
+        }
+        let mut f = lock(&self.fields);
+        if !f.cancelled {
+            f.progress = 100;
+            f.status = UpdateStatus::Ready;
         }
         Ok(())
+    }
+
+    fn progress(&self, bytes: u64, size: Option<u64>) -> bool {
+        let mut f = lock(&self.fields);
+        if f.cancelled { return false; }
+        let next = percent(bytes, size);
+        if next != f.progress {
+            f.progress = next;
+            drop(f);
+            (self.changed)();
+        }
+        true
     }
 
     /// Installation failures always require a new manual request.
@@ -1098,7 +1188,7 @@ impl Inner {
         }
         response.ensure_success()?;
         let mut body = Vec::new();
-        response.copy_to(&mut body)?;
+        response.copy_to(&mut body, |_| true)?;
         let release = parse_release(&String::from_utf8_lossy(&body))?;
         let Some(version) = release.version else {
             return Err(Error::Json(format!("unsupported release tag: {}", release.tag)));
@@ -1115,6 +1205,7 @@ impl Inner {
             f.etag = response.header(WINHTTP_QUERY_ETAG);
             f.available = release.available(installed);
             f.asset_url = release.asset_url.clone();
+            f.size = release.size;
             f.digest = release.digest.clone();
             f.notes_url = release.notes_url.clone();
             if version > installed && f.available.is_none() {
@@ -1147,12 +1238,14 @@ impl Inner {
             return Ok(None);
         };
         prepare_folder()?;
-        let file = folder().join(format!("wair-pods-Setup-{version}.exe"));
+        let file = setup_path(version);
         {
             let response = get(&url, "")?;
             response.ensure_success()?;
             let mut target = OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&file)?;
-            response.copy_to(&mut target)?;
+            let size = response.header(WINHTTP_QUERY_CONTENT_LENGTH).and_then(|v| v.parse::<u64>().ok())
+                .filter(|&n| n > 0).or(lock(&self.fields).size);
+            if !response.copy_to(&mut target, |bytes| self.progress(bytes, size))? { return Ok(None); }
         }
         if hash_file(&file)? != expected {
             log::warn!(target: "update", "download of {version} does not match its digest");
@@ -1467,6 +1560,54 @@ mod tests {
     }
 
     #[test]
+    fn branded_installer_wins_in_either_order_and_requires_exact_url_and_digest() {
+        let branded = LATEST.replace(LEGACY_ASSET, ASSET_NAME);
+        let version = Version::new(0, 5, 0);
+        let r = parse_release(&branded).unwrap();
+        assert_eq!(r.available(version), Some(Version::new(0, 5, 1)));
+        let old = r#"{"name":"wair-pods-Setup.exe","browser_download_url":"https://invalid.example/legacy"}"#;
+        for both in [branded.replace("\"assets\": [", &format!("\"assets\": [{old},")),
+                     branded.replace("  ],", &format!(",{old}  ],"))] {
+            assert_eq!(parse_release(&both).unwrap(), r);
+        }
+        for bad in [branded.replace("github.com", "invalid.example"), branded.replace("sha256:", "bad:"),
+                    branded.replace("/download/v0.5.1/", "/download/v0.5.2/")] {
+            assert_eq!(parse_release(&bad).unwrap().available(version), None);
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_streaming_and_does_not_authorize_installation() {
+        let inner = Inner { changed: Box::new(|| {}), fields: Mutex::new(Fields {
+            working: true, status: UpdateStatus::Downloading, ..Fields::default()
+        }), timer: Mutex::new(None) };
+        let updater = Updater { inner: Arc::new(inner) };
+        assert!(updater.inner.progress(42, Some(100)));
+        assert_eq!(updater.state().progress, 42);
+        crate::pipes::UpdateControl::cancel_download(&updater);
+        assert!(!updater.inner.progress(56, Some(100)));
+        assert_eq!(updater.state().status, UpdateStatus::Cancelling);
+        assert!(lock(&updater.inner.fields).begin(Action::Install).is_none());
+    }
+
+    #[test]
+    fn download_and_install_require_separate_actions() {
+        let mut f = Fields { checked: true, available: Some(Version::new(9,0,0)),
+            asset_url: Some("url".into()), digest: Some("hash".into()), ..Fields::default() };
+        assert!(f.begin(Action::Install).is_none());
+        assert!(f.begin(Action::Download).unwrap().is_some());
+        assert_eq!(f.status, UpdateStatus::Downloading);
+        assert!(f.begin(Action::Install).is_none());
+        f.working = false;
+        f.status = UpdateStatus::Ready;
+        assert!(f.begin(Action::Download).is_none());
+        assert!(f.begin(Action::Install).unwrap().is_some());
+        assert_eq!(percent(17, Some(100)), 17);
+        assert_eq!(percent(100, Some(100)), 99);
+        assert_eq!(percent(10, None), 0);
+    }
+
+    #[test]
     fn only_a_matching_manual_request_can_download() {
         let r = parse_release(LATEST).unwrap();
         let mut f = Fields {
@@ -1612,6 +1753,7 @@ mod tests {
     fn state_becomes_the_pipe_message() {
         let s = UpdateState {
             status: UpdateStatus::Ready,
+            progress: 100,
             auto: false,
             checked: true,
             available: Some(Version::new(0, 5, 1)),

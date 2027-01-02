@@ -41,6 +41,7 @@ impl Platform for WinPlatform {
     fn is_default_output(&self, address: u64) -> Option<bool> { audio::is_default_output(address).ok() }
 
     fn disconnect_audio(&self, address: u64) -> io::Result<()> { audio::disconnect(address) }
+    fn disconnect_device(&self, address: u64) -> io::Result<()> { bluetooth::disconnect_device(address) }
 
     fn set_hands_free(&self, address: u64, enabled: bool, changing: &mut dyn FnMut()) -> io::Result<()> {
         bluetooth::set_hands_free(address, enabled, changing)
@@ -52,7 +53,7 @@ impl Platform for WinPlatform {
 
     fn safe_to_disable_hands_free(&self, address: u64) -> Option<bool> {
         if audio::stereo_endpoint_active(address).ok()? != Some(true) { return None; }
-        audio::hands_free_mic_in_use(address).ok().map(|busy| !busy)
+        audio::pair_audio_in_use(address).ok().map(|busy| !busy)
     }
 
     fn install_date(&self, address: u64) -> Option<u64> { bluetooth::install_date(address) }

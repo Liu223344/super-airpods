@@ -20,6 +20,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
@@ -35,7 +36,9 @@ windows-sys = { version = "0.61", features = [
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Devices_Bluetooth_Advertisement",
+    "Devices_Enumeration",
     "Foundation_Collections",
+    "Media_Audio",
     "Storage_Streams",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Media_Audio",

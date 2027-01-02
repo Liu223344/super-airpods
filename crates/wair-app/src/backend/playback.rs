@@ -83,8 +83,9 @@ impl Core {
             if lock(&core.playback).generation != generation { return; }
             let Some(session) = core.session().filter(|s| s.address() == address) else { return };
             if !core.voice_idle(&session) { return; }
-            let Ok(issue @ (Playback::Disconnected | Playback::Format(_))) = inspect(address) else { return };
-            lock(&core.playback).finish(generation, address, issue);
+            // Format inspection opens a render client. Only do that for an explicit check.
+            if !matches!(audio::stereo_endpoint_active(address), Ok(Some(false))) { return; }
+            lock(&core.playback).finish(generation, address, Playback::Disconnected);
             core.mark();
         });
     }
@@ -150,6 +151,9 @@ impl Core {
                 Playback::Unknown
             });
             if same() {
+                if !repair && result == Playback::Available {
+                    crate::sounds::play_test_sound();
+                }
                 lock(&core.playback).finish(generation, address, result);
             } else {
                 let mut state = lock(&core.playback);

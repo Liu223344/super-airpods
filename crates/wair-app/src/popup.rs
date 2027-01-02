@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::cell::RefCell;
 
 use rune::{
-    Align, Cx, DisplayTarget, OverlayPlacement, El, Image, ImageCache, ImageLimits, OverlayHandle, Shadow, SurfaceFit, SystemMaterial,
+    Align, Cx, Drag, Phase, DisplayTarget, OverlayPlacement, El, Image, ImageCache, ImageLimits, OverlayHandle, Shadow, SurfaceFit, SystemMaterial,
     Tx, Waker, col, el, icon, row, text, TextStyle,
 };
 
@@ -283,6 +283,7 @@ pub struct PopupState {
     refresh: Option<Instant>,
     outside: OutsideClick,
     dragging: bool,
+    adaptive_drag: Option<AdaptiveDrag>,
     pub view: View,
     pub devices: Vec<Device>,
     pub active: usize,
@@ -322,6 +323,7 @@ impl Default for PopupState {
             refresh: None,
             outside: OutsideClick::default(),
             dragging: false,
+            adaptive_drag: None,
             view: View::CaseOpen,
             devices: Vec::new(),
             active: 0,
@@ -368,6 +370,7 @@ fn apply(s: &mut PopupState, demo: Demo) {
     s.auto_pending_until = None;
     s.quick = false;
     s.dragging = false;
+    s.adaptive_drag = None;
     s.preview = true;
     s.live = false;
     s.shown.clear();
@@ -443,6 +446,15 @@ pub fn toggle() {
     h.update(move |s, tx| tray_click(s, tx, click));
 }
 
+/// The first click of a double-click may already have closed a card or the panel.
+pub fn close_panel() {
+    if let Some(h) = HANDLE.get() {
+        h.update(|s, tx| {
+            if s.quick { dismiss(s, tx); }
+        });
+    }
+}
+
 /// A live card is on screen or still arriving. One that is leaving has already given up
 /// what it showed, so it does not count.
 fn live_card_up(s: &PopupState) -> bool { s.live && !s.shown.is_empty() && s.motion.opening }
@@ -470,6 +482,7 @@ fn tray_click(s: &mut PopupState, tx: &mut Tx, click: Option<(i32, i32)>) {
     s.tick_at = None;
     s.close_at = None;
     s.dragging = false;
+    s.adaptive_drag = None;
     s.outside = OutsideClick { down: pointer::pressed_button().is_some(), ..Default::default() };
     s.volume = s.attached.as_ref().and_then(|_| wair_win::audio::master_volume(None).ok());
     s.refresh = Some(Instant::now() + Duration::from_millis(250));
@@ -509,13 +522,14 @@ fn schedule(s: &PopupState, tx: &mut Tx) {
 }
 
 fn connect(s: &mut PopupState, index: usize, tx: &mut Tx) {
+    let retry = s.view == View::Failed;
     s.active = index;
     s.view = View::Connecting;
     tx.wake_after(Duration::ZERO);
     if s.live {
         // The core's offer moves to Connecting, then to its result, through the next snapshots.
         if let (Some(core), Some(d)) = (backend::get(), s.devices.get(index)) {
-            if s.linked.contains(&d.address) { core.retry_control(d.address); } else { core.connect(d.address); }
+            if retry && s.linked.contains(&d.address) { core.retry_control(d.address); } else { core.connect(d.address); }
         }
         // Hold the card until the snapshots take over, however slow the attempt is.
         s.close_at = Some(Instant::now() + CONNECTING_CAP);
@@ -554,6 +568,7 @@ fn dismiss(s: &mut PopupState, tx: &mut Tx) {
     s.quick = false;
     if s.view == View::Connecting { s.view = View::Offer; }
     s.dragging = false;
+    s.adaptive_drag = None;
     s.connect_at = None;
     s.close_at = None;
     s.tick_at = None;
@@ -618,12 +633,21 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
             s.pending = None;
         }
         s.control_blocked = blocked;
-        s.linked = pairs.iter().filter(|p| p.link_up).map(|p| p.address).collect();
+        // A Windows link being rejected is going away. Connect must wait for it
+        // and page again, not just retry control on a disappearing link.
+        s.linked = pairs.iter()
+            .filter(|p| p.link_up && !matches!(p.conn, backend::Conn::NotConnected | backend::Conn::Elsewhere))
+            .map(|p| p.address).collect();
         s.target = target.cloned();
         s.attached = attached;
         s.controls = controls;
+        if s.adaptive_drag.is_some_and(|g| !adaptive_available(s, g.address)) {
+            s.adaptive_drag = None;
+            s.dragging = false;
+        }
         if current != old {
             s.dragging = false;
+            s.adaptive_drag = None;
             s.volume = current.and_then(|_| wair_win::audio::master_volume(None).ok());
             s.refresh = Some(Instant::now() + Duration::from_millis(250));
         }
@@ -703,7 +727,14 @@ fn live_update(snap: &Snapshot) -> impl FnOnce(&mut PopupState, &mut Tx) + Send 
                 case: bat_of(b.case),
                 headphone: bat_of(b.headphone),
             };
-            (vec![d], if auto { View::CaseOpen } else { View::Batteries }, *presentation)
+            let view = if current != Some(adv.address) {
+                View::Offer
+            } else if auto {
+                View::CaseOpen
+            } else {
+                View::Batteries
+            };
+            (vec![d], view, *presentation)
         } else {
             hide_live_card(s, tx);
             return;
@@ -969,7 +1000,14 @@ pub(crate) fn battery_row(d: &Device, width: f32, p: &Pal) -> El {
             .collect(),
     };
     let case_mark = if together { Mark::None } else { Mark::Glyph(&ui::CASE) };
-    let case = d.case.map(|b| battery(&t("battery.case"), case_mark, "popup.metaCase", b, p));
+    let case = d.case.map(|b| battery(&t("battery.case"), case_mark, "popup.metaCase", b, p))
+        .or_else(|| {
+            if d.art == "max" { return None; }
+            let (pct, age) = crate::battery_log::previous_case(d.address)?;
+            Some(col().gap(6.).items_center()
+                .child(icon(&ui::CASE, 24.).color(p.ink.alpha(0.6)))
+                .child(label(&tf("battery.caseAge", &[("pct", &pct.to_string()), ("age", &age.to_string())]), 12., 550., p.ink.alpha(0.7))))
+        });
     let half = |key: &str| row().key(key.to_string()).w(width / 2.0).gap(16.0).center();
     match case {
         Some(case) => row().key("batteries").w(width)
@@ -1074,7 +1112,7 @@ fn device(s: &PopupState, p: &Pal) -> El {
     };
     let mut head = col().key("head").w_full().gap(3.0).px(6.0).items_center()
         .child(text(d.name.clone()).font(TextStyle::new(24.0, 760.0)).color(p.ink.alpha(0.96)).align(Align::Center).wrap());
-    if s.quick || s.motion.tray_exit {
+    if s.quick || s.motion.tray_exit || (s.view == View::Batteries && s.attached.as_ref().is_some_and(|a| a.address == d.address)) {
         let address = d.address;
         head = head.child(row().key("disconnect").h(30.0).px(16.0).radius(15.0).center()
             .fill(ui::green().alpha(0.14)).hover(ui::green().alpha(0.22))
@@ -1133,6 +1171,82 @@ fn needs_wear(d: &Device, live: Option<&backend::Live>) -> bool {
     [d.left, d.right].iter().all(|b| b.is_some_and(|b| b.charging))
 }
 
+/// Relative movement keeps the first frame at the level reported by the pair.
+/// A short click still selects Adaptive via Rune's normal press handler.
+#[derive(Clone, Copy, Debug)]
+struct AdaptiveDrag {
+    address: u64,
+    start: u8,
+    preview: Option<u8>,
+}
+
+impl AdaptiveDrag {
+    fn update(&mut self, dx: f32) {
+        if self.preview.is_none() && dx.abs() <= 4.0 { return; }
+        let delta = dx.signum() * (dx.abs() - 4.0).max(0.0);
+        self.preview = Some((self.start as f32 + delta).round().clamp(0.0, 100.0) as u8);
+    }
+}
+
+fn adaptive_available(s: &PopupState, address: u64) -> bool {
+    let Some(live) = s.controls.as_ref() else { return false };
+    live.listening_mode == Some(crate::ListeningMode::Adaptive)
+        && s.live && (s.quick || live_card_up(s)) && show_controls(s, address)
+        && s.devices.get(s.active).is_some_and(|d| d.address == address && !needs_wear(d, Some(live)))
+        && live.caps.has(wair_core::settings::Capabilities::ADAPTIVE)
+}
+
+fn drag_adaptive(s: &mut PopupState, address: u64, d: &mut Drag, tx: &mut Tx) {
+    tx.instant();
+    if !adaptive_available(s, address) || d.cancelled() {
+        s.adaptive_drag = None;
+        s.dragging = false;
+        return;
+    }
+    if matches!(d.phase, Phase::Down) {
+        let start = s.controls.as_ref().and_then(|l| l.adaptive_strength).unwrap_or(50);
+        s.adaptive_drag = Some(AdaptiveDrag { address, start, preview: None });
+        s.dragging = true;
+        return;
+    }
+    let Some(gesture) = s.adaptive_drag.as_mut().filter(|g| g.address == address) else { return };
+    gesture.update(d.dx);
+    if !matches!(d.phase, Phase::Up) { return; }
+    let level = gesture.preview;
+    s.adaptive_drag = None;
+    s.dragging = false;
+    let Some(level) = level else { return };
+    let mode = crate::ListeningMode::Adaptive;
+    if let Some(live) = s.controls.as_mut() {
+        live.listening_mode = Some(mode);
+        live.adaptive_strength = Some(level);
+    }
+    crate::command(move |c| c.command("popup adaptive strength", move |session| {
+        if session.address() != address { return true; }
+        let already_adaptive = session.state().listening_mode() == Some(mode);
+        (already_adaptive || session.set_listening_mode(mode))
+            && session.set_adaptive_strength(level).unwrap_or(false)
+    }));
+}
+
+/// The 44-point thumb travels 100 points, one point per setting.
+fn adaptive_track(level: u8, pressed: bool, p: &Pal) -> El {
+    let x = 2.0 + f32::from(level);
+    let mut track = el().key("adaptive-track").size(148.0, 42.0).radius(21.0)
+        .fill(p.ink.alpha(if p.dark { 0.10 } else { 0.08 }));
+    for (left, symbol) in [(13.0, &ui::NC_TRANSPARENCY), (119.0, &ui::NC_ANC)] {
+        track = track.child(el().absolute(left, 13.0).size(16.0, 16.0)
+            .child(icon(symbol, 16.0).color(p.ink.alpha(0.29))));
+    }
+    track.child(el().key("adaptive-thumb").absolute(x, 2.0).size(44.0, 38.0).radius(19.0).center()
+        .fill(p.card_solid)
+        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, rune::Color::BLACK.alpha(0.22)))
+        // Match the selected mode button over an opaque base so the rail does not bleed through.
+        .child(el().size(44.0, 38.0).radius(19.0).center()
+            .fill(ui::blue().alpha(if pressed { 0.42 } else { 0.16 }))
+            .child(icon(&ui::NC_ADAPTIVE, 20.0).color(ui::blue()))))
+}
+
 fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let address = d.address;
     use wair_core::settings::Capabilities;
@@ -1157,22 +1271,38 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
     let live = s.controls.as_ref().filter(|_| !simulated && s.attached.as_ref().is_some_and(|a| a.address == address));
     let locked = needs_wear(d, live);
     let (enabled, selected) = if simulated {
-        (crate::MODES.to_vec(), Some(crate::ListeningMode::Transparency))
+        let mode = if s.adaptive_drag.is_some() { crate::ListeningMode::Adaptive } else { crate::ListeningMode::Transparency };
+        (crate::MODES.to_vec(), Some(mode))
     } else if let Some(live) = live.filter(|l| l.caps.has(Capabilities::LISTENING_MODE)) {
-        (crate::available_modes(live.caps), live.listening_mode)
+        (crate::available_modes(live), live.listening_mode.or(live.mode_hint))
     } else {
-        (Vec::new(), None)
+        return c;
     };
-    let width = ART_W / crate::MODES.len() as f32;
-    let buttons = crate::MODES.into_iter().map(|(mode, key)| {
-        let supported = enabled.iter().any(|&(m, _)| m == mode);
-        let allowed = supported && !locked;
+    let gesture = s.adaptive_drag.filter(|g| g.address == address && !locked);
+    let preview = gesture.and_then(|g| g.preview);
+    let level = preview.or_else(|| live.and_then(|l| l.adaptive_strength));
+    let track = !locked && selected == Some(crate::ListeningMode::Adaptive)
+        && enabled.iter().any(|&(m, _)| m == crate::ListeningMode::Adaptive);
+    let count = enabled.len();
+    const BUTTON: f32 = 42.0;
+    const ADAPTIVE_W: f32 = 148.0;
+    let off_w = if count == 3 { 0.0 } else { 48.0 };
+    let side_w = (ART_W - off_w - ADAPTIVE_W) / 2.0;
+    let inset = (side_w - BUTTON) / 2.0;
+    let buttons = enabled.into_iter().map(|(mode, key)| {
+        let width = if track {
+            match mode {
+                crate::ListeningMode::Off => off_w,
+                crate::ListeningMode::Adaptive => ADAPTIVE_W,
+                _ => side_w,
+            }
+        } else { ART_W / count as f32 };
         let on = selected == Some(mode);
         let title = t(key);
-        let tint = if !supported && !locked { p.ink.alpha(0.3) } else if on { ui::blue() } else { p.ink.alpha(0.75) };
+        let tint = if on { ui::blue() } else { p.ink.alpha(0.75) };
         let button = col().key(key).w(width).items_center().gap(5.0)
-            .role("radio").checked(on).disabled(!allowed).label(title.clone());
-        let button = if !allowed { button } else {
+            .role("radio").checked(on).disabled(locked).label(title.clone());
+        let button = if locked { button } else {
             button.on_press(move |s: &mut PopupState| {
                 if simulated || !s.live || s.attached.as_ref().map(|d| d.address) != Some(address) { return; }
                 let Some(device) = s.devices.get(s.active) else { return };
@@ -1183,12 +1313,29 @@ fn controls(s: &PopupState, d: &Device, p: &Pal) -> El {
                 }));
             })
         };
-        button.child(el().size(42.0, 42.0).radius(21.0).center()
-                .fill(if on { ui::blue().alpha(0.16) } else { p.subtle })
+        let adaptive = track && mode == crate::ListeningMode::Adaptive;
+        let button = if adaptive && !simulated {
+            button.on_drag(move |s: &mut PopupState, drag: &mut Drag, tx: &mut Tx| drag_adaptive(s, address, drag, tx))
+        } else { button };
+        if adaptive {
+            let caption = match level {
+                Some(v) => format!("{title}  {v}%"),
+                _ => title,
+            };
+            return button.child(adaptive_track(level.unwrap_or(50), gesture.is_some() && s.dragging, p))
+                .child(label(&caption, 11.5, 600.0, tint).w(width).align(Align::Center));
+        }
+        button.child(el().size(BUTTON, BUTTON).radius(BUTTON / 2.0).center()
+                .fill(if on { ui::blue().alpha(0.16) } else if track && mode != crate::ListeningMode::Off { p.ink.alpha(0.0) } else { p.subtle })
                 .hover(tint.alpha(0.21)).child(icon(crate::mode_icon(mode), 20.0).color(tint)))
             .child(label(&title, 11.5, 560.0, tint).w(width - 3.0).wrap().align(Align::Center))
     });
-    let modes = row().key("listening").w_full().center().children(buttons);
+    let mut modes = row().key("listening").w(ART_W).center();
+    if track {
+        modes = modes.child(el().key("mode-rail").absolute(off_w + inset, 0.0)
+            .size(ART_W - off_w - 2.0 * inset, BUTTON).radius(BUTTON / 2.0).fill(p.subtle));
+    }
+    let modes = modes.children(buttons);
     if locked {
         c = c.child(col().key("wear-lock").w_full()
             .child(modes.opacity(0.28))
@@ -1264,6 +1411,14 @@ fn still(s: &mut PopupState, demo: Demo) {
     s.preview = false;
 }
 
+fn adaptive_scene(s: &mut PopupState, pressed: bool) {
+    still(s, Demo::Nearby);
+    s.quick = true;
+    s.view = View::Connected;
+    s.adaptive_drag = Some(AdaptiveDrag { address: s.devices[0].address, start: 50, preview: Some(67) });
+    s.dragging = pressed;
+}
+
 fn offline_scene(s: &mut PopupState, hovering: bool) {
     still(s, Demo::Nearby);
     s.devices.clear();
@@ -1295,6 +1450,8 @@ pub const SCENES: &[Scene] = &[
         s.view = View::Connected;
         s.motion = CardMotion { from: Pose::OPEN, pose: Pose::OPEN, moving: true, tray_exit: true, ..Default::default() };
     }),
+    ("quick-adaptive", |s| adaptive_scene(s, false)),
+    ("quick-adaptive-pressed", |s| adaptive_scene(s, true)),
     ("quick", |s| { still(s, Demo::Nearby); s.quick = true; s.view = View::Connected; }),
     ("connected", |s| { still(s, Demo::Nearby); s.view = View::Connected; }),
     ("failed", |s| { still(s, Demo::Fails); s.view = View::Failed; }),
@@ -1305,6 +1462,99 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_drag_preserves_clicks_and_reaches_every_level() {
+        for start in [0u8, 26, 50, 73, 100] {
+            let mut g = AdaptiveDrag { address: 1, start, preview: None };
+            for dx in [0.0, 4.0, -4.0] { g.update(dx); assert_eq!(g.preview, None); }
+            g.update(-200.0);
+            assert_eq!(g.preview, Some(0));
+            for target in 0..=100u8 {
+                let delta = f32::from(target) - f32::from(start);
+                g.update(delta + delta.signum() * 4.0);
+                assert_eq!(g.preview, Some(target));
+            }
+            g.update(200.0);
+            assert_eq!(g.preview, Some(100));
+            g.update(0.0);
+            assert_eq!(g.preview, Some(start));
+        }
+    }
+
+    #[test]
+    fn tray_adaptive_button_click_drag_and_cancel() {
+        check_adaptive_controls(true, 112.5, 187.5);
+        check_adaptive_controls(false, 50.0, 150.0);
+    }
+
+    fn check_adaptive_controls(allow_off: bool, transparency_x: f32, x: f32) {
+        fn view(s: &PopupState, _: &mut Cx<PopupState>) -> El {
+            controls(s, &s.devices[0], &ui::pal(true))
+        }
+        let mut live = crate::demo_state().snap.live.unwrap();
+        live.listening_mode = Some(crate::ListeningMode::Transparency);
+        live.allow_off = Some(allow_off);
+        live.buds_in_case = false;
+        live.left_in_ear = Some(true);
+        live.adaptive_strength = Some(50);
+        let s = PopupState {
+            live: true, quick: true, view: View::Connected, devices: vec![pro3()],
+            attached: Some(pro3()), controls: Some(live), ..Default::default()
+        };
+        let mut rt = rune::Runtime::new(s, view, (ART_W, 115.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let y = 63.0;
+        // With the rail hidden, each mode owns an equal share of the row.
+        let anc_x = if allow_off { 262.5 } else { 250.0 };
+        rt.pointer_down(anc_x, y);
+        rt.pointer_up(anc_x, y);
+        rt.frame(0.005);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
+        rt.pointer_down(transparency_x, y);
+        assert!(!rt.state.dragging);
+        rt.pointer_up(transparency_x, y);
+        rt.frame(0.01);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Adaptive));
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(50));
+        rt.pointer_down(x, y);
+        rt.frame(0.03);
+        assert!(rt.state.dragging && rt.state.adaptive_drag.unwrap().preview.is_none());
+        rt.pointer_move(x - 41.0, y);
+        rt.frame(0.04);
+        assert_eq!(rt.state.adaptive_drag.unwrap().preview, Some(13));
+        rt.pointer_move(x + 36.0, y);
+        rt.frame(0.06);
+        assert_eq!(rt.state.adaptive_drag.unwrap().preview, Some(82));
+        rt.pointer_up(x + 36.0, y);
+        rt.frame(0.08);
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+        assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 100.0, y);
+        rt.frame(0.10);
+        rt.cancel_pointer();
+        rt.frame(0.12);
+        assert!(!rt.state.dragging && rt.state.adaptive_drag.is_none());
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+        rt.pointer_down(anc_x, y);
+        rt.pointer_up(anc_x, y);
+        rt.frame(0.14);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::NoiseCancellation));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.15);
+        let transparency_x = if allow_off { 74.0 } else { 38.0 };
+        rt.pointer_down(transparency_x, y);
+        rt.pointer_up(transparency_x, y);
+        rt.frame(0.16);
+        assert_eq!(rt.state.controls.as_ref().unwrap().listening_mode, Some(crate::ListeningMode::Transparency));
+        assert_eq!(rt.state.controls.as_ref().unwrap().adaptive_strength, Some(82));
+    }
 
     fn pin_probe(button: Option<Button>, at: (i32, i32), elsewhere: bool, tray: Option<[i32; 4]>) {
         PINNED_PROBE.with(|p| *p.borrow_mut() = Some(Probe { button, at: Some(at), elsewhere, tray }));
@@ -1392,6 +1642,29 @@ mod tests {
         assert!(!s.motion.opening);
         assert!(s.shown.is_empty());
         assert!(!show_controls(&s, address));
+    }
+
+    #[test]
+    fn rejecting_windows_link_keeps_full_connect_action() {
+        let mut snap = crate::demo_state().snap;
+        snap.attached = None;
+        snap.live = None;
+        let pair = &mut snap.pairs[0];
+        pair.link_up = true;
+        pair.conn = backend::Conn::NotConnected;
+        let address = pair.address;
+        snap.case = Some((wair_core::nearby::CaseAdvertisement {
+            address, name: pair.name.clone(), model: pair.model,
+            batteries: Default::default(), lid_open: true, bud_in_case: true,
+        }, 1));
+        let mut s = PopupState::default();
+        let mut tx = Tx::default();
+        live_update(&snap)(&mut s, &mut tx);
+        assert_eq!(s.view, View::Offer);
+        assert!(!s.linked.contains(&address));
+        snap.pairs[0].conn = backend::Conn::AttachFailed;
+        live_update(&snap)(&mut s, &mut tx);
+        assert!(s.linked.contains(&address));
     }
 
     #[test]
@@ -1719,6 +1992,7 @@ mod tests {
         poll(&mut s, 0.0, &mut tx);
         assert!(s.close_at.is_some());
         s.dragging = false;
+        s.adaptive_drag = None;
         poll(&mut s, 0.0, &mut tx);
         assert!(s.close_at.is_none());
     }

@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use wair_core::connection::{IdleReason, KnownDevice, ManagerEvent};
-use wair_core::device::{Battery, EarStatus, ListeningMode};
+use wair_core::device::{Battery, EarStatus, HeadPose, ListeningMode, SpatialMode};
 use wair_core::glance::Glimpse;
 use wair_core::models::{self, AirPodsModel};
 use wair_core::nearby::{CaseAdvertisement, NearbyEvent, NearbyOffer, OfferState};
@@ -34,6 +34,8 @@ use wair_win::service_status::{self, Change, ServiceStatus, State as ServiceStat
 use crate::audio::{Media, MicLoading};
 use crate::case_popup::CasePopup;
 
+mod audio_sources;
+pub use audio_sources::{AirPlayState, AudioSourceItem, AudioSourceStatus, AudioSourcesView, BluetoothLoad, LOAD_CAPACITY, LoadBand, LoadKind};
 mod playback;
 pub use playback::Playback;
 
@@ -129,6 +131,7 @@ pub struct MixerView {
 /// The app's own settings.
 #[derive(Clone, Debug, Default)]
 pub struct Prefs {
+    pub heart_ear: wair_core::device::HeartEar,
     /// The case card for a pair connected here.
     pub case_popup: bool,
     /// Connect a pair whose case opens nearby.
@@ -152,10 +155,13 @@ pub struct Prefs {
 pub struct Live {
     pub caps: Capabilities,
     pub listening_mode: Option<ListeningMode>,
+    pub mode_hint: Option<ListeningMode>,
+    pub mode_pending: bool,
     pub left: Battery,
     pub right: Battery,
     pub case: Battery,
     pub headphone: Battery,
+    pub battery_cached: bool,
     /// Both buds sit in the case, so the tray shows the case's battery.
     pub buds_in_case: bool,
     /// Each bud is in an ear; `None` while unknown (and for over-ear models).
@@ -165,6 +171,17 @@ pub struct Live {
     pub heart_rate: Option<u8>,
     /// Heart rate is switched on (starting, streaming or waiting for a reading).
     pub heart_rate_on: bool,
+    /// Spatial audio mode: Off, Fixed, or HeadTracked (follows the laptop).
+    pub spatial_mode: SpatialMode,
+    /// Latest raw head-tracking pose (degrees) while `HeadTracked` is active.
+    pub head_pose: Option<HeadPose>,
+    /// Calibrated neutral posture (facing the laptop straight on).
+    pub head_zero: HeadPose,
+    /// Whether the user has calibrated a neutral sitting posture in this session.
+    pub head_calibrated: bool,
+    pub heart_status: wair_core::device::HeartRateStatus,
+    pub heart_suggestion: Option<wair_core::device::HeartEar>,
+    pub heart_inferred: Option<wair_core::device::HeartEar>,
     pub ear_detection: Option<bool>,
     pub conversation_awareness: Option<bool>,
     pub personalized_volume: Option<bool>,
@@ -175,6 +192,8 @@ pub struct Live {
     pub press_speed: Option<u8>,
     /// 0 default, 1 shorter, 2 shortest.
     pub hold_duration: Option<u8>,
+    /// Adaptive Audio filtering, 0 to 100, if reported by the pair.
+    pub adaptive_strength: Option<u8>,
     /// Percent, 15 to 100.
     pub tone_volume: Option<u8>,
     /// [`wair_core::settings::StemModes`] bits.
@@ -190,6 +209,22 @@ pub struct Live {
 fn pair_of_model<'a>(devices: &'a [KnownDevice], model: &AirPodsModel) -> Option<&'a KnownDevice> {
     let of_model = |d: &&KnownDevice| d.model_number.as_deref().and_then(models::from_model_number).is_some_and(|m| m.name == model.name);
     devices.iter().filter(of_model).max_by_key(|d| d.link_up)
+}
+
+fn case_level(direct: Battery, advert: Option<PodBatteries>) -> Battery {
+    if direct.percent.is_some() { return direct; }
+    advert.map(|b| b.case).filter(|b| b.percent.is_some()).unwrap_or(direct)
+}
+
+#[test]
+fn direct_case_level_has_priority_over_checked_advert() {
+    use wair_core::device::BatteryStatus;
+    let direct = Battery::new(Some(0), BatteryStatus::Discharging);
+    let case = Battery::new(Some(43), BatteryStatus::Charging);
+    let adv = Some(PodBatteries { case, ..Default::default() });
+    assert_eq!(case_level(direct, adv), direct);
+    assert_eq!(case_level(Battery::default(), adv), case);
+    assert_eq!(case_level(Battery::default(), None), Battery::default());
 }
 
 /// Exact levels older than this give way to the clear ones.
@@ -209,6 +244,7 @@ pub struct Snapshot {
     pub case: Option<(CaseAdvertisement, u64)>,
     pub prefs: Prefs,
     pub mixer: MixerView,
+    pub audio_sources: AudioSourcesView,
     pub mic: MicView,
     pub service: ServiceView,
 }
@@ -258,12 +294,12 @@ impl ServiceView {
 
     /// The home page's update note: a version is available and was not hidden.
     pub fn update_note(&self) -> bool {
-        !self.update.available.is_empty() && self.dismissed.as_deref() != Some(self.update.available.as_str())
+        !self.update.available.is_empty() && (matches!(self.update.status, UpdateStatus::Downloading | UpdateStatus::Cancelling | UpdateStatus::Ready) || self.dismissed.as_deref() != Some(self.update.available.as_str()))
     }
 
     /// The updater works: its buttons wait.
     pub fn update_busy(&self) -> bool {
-        matches!(self.update.status, UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Installing)
+        matches!(self.update.status, UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Cancelling | UpdateStatus::Installing)
     }
 
     /// The update's status line (`updateText`); empty before a check finished.
@@ -275,7 +311,9 @@ impl ServiceView {
         if !u.available.is_empty() {
             let key = match u.status {
                 UpdateStatus::Downloading => "update.downloading",
+                UpdateStatus::Cancelling => "update.cancelling",
                 UpdateStatus::Installing => "update.installing",
+                UpdateStatus::Ready => "update.downloaded",
                 _ => "update.available",
             };
             return crate::i18n::tf(key, &[("version", &u.available)]);
@@ -310,6 +348,8 @@ pub enum Toast {
     RestartToFinish,
     AdapterReady,
     RetryFailed,
+    StartFailed,
+    CheckingService,
     ControlUnavailable,
     HandsFreeBusy,
     /// An update failed: "D1" check, "D2" download, "D3" install.
@@ -336,6 +376,8 @@ pub struct Core {
     /// Explicit Connect requests, consumed on attach or cleared on cancel/failure.
     manual: Mutex<HashMap<u64, Instant>>,
     playback: Mutex<playback::Check>,
+    audio_sources: Mutex<AudioSourcesView>,
+    spatial: Mutex<(SpatialMode, HeadPose, bool)>,
     route: Mutex<Option<Playback>>,
     /// Each pair's last exact levels from its checked adverts (pairs with keys), for limited mode.
     exact: Mutex<HashMap<u64, (PodBatteries, Instant)>>,
@@ -415,6 +457,7 @@ pub fn start() -> io::Result<String> {
         store.settings.heart_overlay = Some(cfg);
     }
     crate::history::start();
+    crate::battery_log::start();
     for w in &store.warnings {
         log::warn!("settings: {w}");
     }
@@ -430,6 +473,8 @@ pub fn start() -> io::Result<String> {
         case: Mutex::default(),
         manual: Mutex::default(),
         playback: Mutex::default(),
+        audio_sources: Mutex::default(),
+        spatial: Mutex::new((SpatialMode::Off, HeadPose::default(), false)),
         route: Mutex::default(),
         exact: Mutex::default(),
         linked: Mutex::default(),
@@ -447,6 +492,7 @@ pub fn start() -> io::Result<String> {
     let runtime = Runtime::start_with_control(profile, |w| Arc::new(w), Timings::default(), false, move |e| c.on_event(e));
     *lock(&core.runtime) = Some(Arc::new(runtime));
     core.output_changed();
+    core.init_audio_sources();
     if let Some(m) = core.media() {
         m.resync();
     }
@@ -493,7 +539,10 @@ impl Core {
         match e {
             AppEvent::OutputChanged => self.output_changed(),
             AppEvent::Manager(ManagerEvent::Session(a, e @ (Event::Packet(_) | Event::VoiceData(_) | Event::CallAudio(_) | Event::VoiceLink(_)))) => {
-                if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame) {
+                if let Event::Packet(frame) = &e { crate::battery_log::packet(a, frame); }
+                if let Event::Packet(frame) = &e && let Some(bpm) = crate::history::record(frame, || {
+                    self.session().is_some_and(|s| s.address() == a && s.state().accepts_heart_sample())
+                }) {
                     crate::heart_overlay::sample(a, bpm);
                 }
                 if let Some(m) = self.media() {
@@ -532,13 +581,29 @@ impl Core {
                 if let Some(m) = self.media() {
                     m.changed(a, c);
                 }
-                self.mark();
+                if c.contains(wair_core::device::Change::LISTENING_MODE) {
+                    let mut dirty = lock(&self.dirty);
+                    dirty.dirty = true;
+                    dirty.urgent = true;
+                    self.wake.notify_one();
+                } else {
+                    self.mark();
+                }
             }
             AppEvent::Nearby(NearbyEvent::CaseOpened(a)) => {
                 self.connect_on_case_open(a);
                 self.mark();
             }
             AppEvent::Nearby(NearbyEvent::CaseUpdated(c)) => {
+                let b = c.batteries;
+                if self.limited() {
+                    crate::battery_log::record(c.address, [b.left, b.right, b.case, b.headphone]);
+                } else if c.bud_in_case && b.case.percent.is_some() {
+                    // Only the checked, address-matched advert can supplement AAP.
+                    let mut levels = [Battery::default(); 4];
+                    levels[2] = b.case;
+                    crate::battery_log::record(c.address, levels);
+                }
                 lock(&self.exact).insert(c.address, (c.batteries, Instant::now()));
                 self.case_updated(c);
             }
@@ -708,7 +773,7 @@ impl Core {
                     Conn::NotConnected
                 } else if service.native() || service.starting() {
                     if d.link_up { Conn::AttachFailed } else { Conn::NotConnected }
-                } else if d.attached {
+                } else if attached == Some(d.address) && d.link_up {
                     Conn::Connected
                 } else if rt.is_connecting(d.address) || offer_connecting {
                     Conn::Connecting
@@ -750,7 +815,10 @@ impl Core {
                 }
             })
             .collect();
-        let attached = if limited { pairs.iter().find(|p| p.conn == Conn::Connected).map(|p| p.address) } else { attached };
+        let attached = if limited { pairs.iter().find(|p| p.conn == Conn::Connected).map(|p| p.address) } else {
+            // devices() can still expose the closed session during a reattach.
+            attached.filter(|a| pairs.iter().any(|p| p.address == *a && p.conn == Conn::Connected))
+        };
         // The mixer and the keep-alive follow limited mode's pair, which no attach announces.
         let linked = attached.filter(|_| limited);
         let moved = std::mem::replace(&mut *lock(&self.linked), linked) != linked;
@@ -760,39 +828,10 @@ impl Core {
         let live = if limited {
             attached.and_then(|a| pairs.iter().find(|p| p.address == a)).map(|p| self.limited_live(&rt, p.address, p.model))
         } else {
-            session.map(|s| {
+            session.filter(|s| attached == Some(s.address())).map(|s| {
+                let advert = self.exact(s.address(), Instant::now());
                 let st = s.state();
-                let b = st.battery_source();
-                Live {
-                    caps: st.capabilities(),
-                    listening_mode: st.listening_mode(),
-                    left: b.left_battery(),
-                    right: b.right_battery(),
-                    case: b.case_battery(),
-                    headphone: b.headphone_battery(),
-                    buds_in_case: {
-                        let ear = st.ear_source();
-                        ear.primary_ear == Some(EarStatus::InCase) && ear.secondary_ear == Some(EarStatus::InCase)
-                    },
-                    left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
-                    right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
-                    heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
-                    heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
-                    ear_detection: st.ear_detection(),
-                    conversation_awareness: st.conversation_awareness(),
-                    personalized_volume: st.personalized_volume(),
-                    one_bud_anc: st.one_bud_anc(),
-                    allow_off: st.allow_off(),
-                    mic_side: st.mic_side(),
-                    press_speed: st.press_speed(),
-                    hold_duration: st.hold_duration(),
-                    tone_volume: st.tone_volume(),
-                    stem_modes: st.stem_modes(),
-                    hearing_aid_enrolled: st.hearing_aid_enrolled(),
-                    hearing_aid_enabled: st.hearing_aid_enabled(),
-                    media_assist_media: st.media_assist_media(),
-                    media_assist_calls: st.media_assist_calls(),
-                }
+                live_from_state(&st, &self.spatial, advert)
             })
         };
 
@@ -800,6 +839,7 @@ impl Core {
             let store = self.profile.lock();
             let ui = &store.settings.ui;
             Prefs {
+                heart_ear: ui.heart_ear,
                 case_popup: ui.show_case_popup != Some(false),
                 connect_on_open: ui.connect_on_case_open == Some(true),
                 heart_overlay: store.settings.heart_overlay.clone().unwrap_or_default(),
@@ -848,7 +888,9 @@ impl Core {
             }
         }
         let playback = lock(&self.playback).for_pair(attached);
-        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, mic, service }
+        let mut audio_sources = lock(&self.audio_sources).clone();
+        audio_sources.airplay = audio_sources::airplay_state();
+        Snapshot { pairs, attached, manual_attachment, playback, route: *lock(&self.route), live, offers, case: case_card, prefs, mixer, audio_sources, mic, service }
     }
 
     fn service_view(&self) -> ServiceView {
@@ -967,7 +1009,7 @@ impl Core {
     }
 
     pub fn disconnect(self: &Arc<Self>, address: u64) {
-        lock(&self.manual).remove(&address);
+        self.cancel_connect(address);
         self.spawn("disconnect", move |core, rt| {
             if core.connected_pair(rt) == Some(address) && !core.disconnect_pair(rt, address) {
                 core.toast(Toast::DisconnectFailed, address);
@@ -1225,6 +1267,14 @@ impl Core {
         self.mark();
     }
 
+    pub fn set_heart_preference(&self, ear: wair_core::device::HeartEar) {
+        self.save_ui("heart ear preference", |ui| {
+            let changed = ui.heart_ear != ear;
+            ui.heart_ear = ear;
+            changed
+        });
+    }
+
     pub fn set_case_popup(&self, on: bool) {
         self.save_ui("case popup", |ui| {
             let changed = ui.show_case_popup != Some(on);
@@ -1258,9 +1308,13 @@ impl Core {
     fn heart_overlay_auto_start(&self, address: u64) {
         let on = self.profile.lock().settings.heart_overlay.as_ref().is_some_and(|h| h.enabled && h.auto_start);
         let Some(core) = get().cloned().filter(|_| on) else { return };
-        core.spawn("heart-auto-start", move |_, rt| {
-            thread::sleep(Duration::from_secs(2));
+        core.spawn("heart-auto-start", move |core, rt| {
             let Some(session) = rt.manager.session().filter(|s| s.address() == address) else { return };
+            thread::sleep(Duration::from_secs(2));
+            if !rt.manager.session().is_some_and(|s| Arc::ptr_eq(&s, &session))
+                || !core.profile.lock().settings.heart_overlay.as_ref().is_some_and(|h| h.enabled && h.auto_start) {
+                return;
+            }
             let idle = {
                 let st = session.state();
                 st.heart_rate_supported() && st.heart_rate == wair_core::device::HeartRateStatus::Off
@@ -1293,12 +1347,12 @@ impl Core {
         core.spawn("connect-on-open", move |core, rt| {
             let here = rt.manager.session().is_some_and(|s| s.address() == address);
             let up = rt.manager.devices().iter().any(|d| d.address == address && d.link_up);
-            if here || up {
+            if here || up || core.profile.lock().settings.ui.connect_on_case_open != Some(true) {
                 return;
             }
             log::info!("connect {}: the case opened (connect on case open)", wair_core::mac::format(address));
             core.mark();
-            let result = rt.connect(address, !core.limited());
+            let result = rt.connect_on_open(address, !core.limited());
             core.mark();
             log::info!("connect on case open: {result:?}");
         });
@@ -1353,7 +1407,8 @@ impl Core {
                 }
                 return;
             }
-            Change::State { state, detail: _ } => {
+            Change::State { state, detail } => {
+                crate::logging::diagnostic(&format!("service state={state:?} detail={detail:?}"));
                 let generation = {
                     let mut seen = lock(&self.seen);
                     seen.generation += 1;
@@ -1407,7 +1462,7 @@ impl Core {
     }
 
     fn exit_for_update(&self) {
-        log::info!("an update is being installed: closing (the service reopens wair-pods)");
+        log::info!("an update is being installed: closing (the service reopens super-airpods)");
         let exit = lock(&self.exit).take();
         self.stop();
         if let Some(exit) = exit {
@@ -1434,6 +1489,22 @@ impl Core {
     }
 
     /// Called only after explicit confirmation. Recheck on the worker, not the UI thread.
+    pub fn recover_service(self: &Arc<Self>, start: bool) {
+        let core = self.clone();
+        self.to_service("check-service", move |service| {
+            let (state, detail) = service.state();
+            if state != Some(ServiceState::NotRunning) || service_status::waits_for_restart() { return; }
+            if start && detail.starts_with("stopped:") && let Err(e) = service_status::request_start() {
+                crate::logging::diagnostic(&format!("service start request failed: {e}"));
+                core.toast(Toast::StartFailed, 0);
+                service.reconnect();
+                return;
+            }
+            core.toast(Toast::CheckingService, 0);
+            service.reconnect();
+        });
+    }
+
     pub fn retry_bluetooth(self: &Arc<Self>) {
         self.spawn("retry-adapter", |core, rt| {
             let up = rt.manager.any_link_up();
@@ -1448,7 +1519,9 @@ impl Core {
 
     pub fn check_update(&self) { self.to_service("check-update", ServiceStatus::check_update); }
 
-    pub fn update_now(&self) { self.to_service("update-now", ServiceStatus::update_now); }
+    pub fn update_now(&self) { self.to_service("download-update", ServiceStatus::update_now); }
+    pub fn cancel_download(&self) { self.to_service("cancel-download", ServiceStatus::cancel_download); }
+    pub fn install_update(&self) { self.to_service("install-update", ServiceStatus::install_update); }
 
     /// Hides the update note until a newer version comes.
     pub fn dismiss_update(&self) {
@@ -1483,6 +1556,28 @@ impl Core {
         }
     }
 
+    pub fn set_spatial_mode(self: &Arc<Self>, mode: SpatialMode) {
+        lock(&self.spatial).0 = mode;
+        let enable_tracking = mode == SpatialMode::HeadTracked;
+        self.spawn("spatial-mode", move |_core, rt| {
+            if let Some(session) = rt.manager.session() {
+                let _ = session.set_head_tracking(enable_tracking);
+            }
+        });
+        self.mark();
+    }
+
+    pub fn calibrate_head_pose(&self) {
+        let Some(session) = self.session() else { return };
+        let pose = { session.state().head_pose };
+        let Some(pose) = pose else { return };
+        let mut sp = lock(&self.spatial);
+        sp.1 = pose;
+        sp.2 = true;
+        drop(sp);
+        self.mark();
+    }
+
     pub fn stop(&self) {
         lock(&self.dirty).stopped = true;
         self.wake.notify_all();
@@ -1497,11 +1592,76 @@ impl Core {
             rt.stop();
         }
         crate::history::flush();
+        self.shutdown_download();
+        self.stop_airplay();
+        wair_win::audio_sink::disconnect_all();
         // After the manager, so its last detach reached them: ducking restores the volume, the
         // keep-alive and the mixer stop.
         let media = lock(&self.media).take();
         if let Some(m) = media {
             m.stop();
         }
+    }
+}
+
+fn live_from_state(st: &wair_core::device::DeviceState, spatial: &Mutex<(SpatialMode, HeadPose, bool)>, advert: Option<PodBatteries>) -> Live {
+    let (spatial_mode, head_zero, head_calibrated) = *lock(spatial);
+    let b = st.battery_source();
+    Live {
+        caps: st.capabilities(),
+        listening_mode: st.listening_mode(),
+        left: b.left_battery(),
+        right: b.right_battery(),
+        case: case_level(st.case_battery(), advert),
+        headphone: b.headphone_battery(),
+        battery_cached: st.is_carry_over() && !st.battery_reported(),
+        buds_in_case: {
+            let ear = st.ear_source();
+            ear.primary_ear == Some(EarStatus::InCase) && ear.secondary_ear == Some(EarStatus::InCase)
+        },
+        left_in_ear: st.ear_source().left_ear().map(|e| e == EarStatus::InEar),
+        right_in_ear: st.ear_source().right_ear().map(|e| e == EarStatus::InEar),
+        heart_rate: st.heart_rate_bpm.filter(|_| st.heart_rate == wair_core::device::HeartRateStatus::Streaming),
+        heart_rate_on: st.heart_rate != wair_core::device::HeartRateStatus::Off,
+        mode_hint: st.pending_mode_hint(),
+        mode_pending: !st.initial_report_done(),
+        heart_status: st.heart_rate,
+        heart_suggestion: st.heart_suggestion,
+        heart_inferred: st.heart_inferred,
+        spatial_mode,
+        head_pose: st.head_pose,
+        head_zero,
+        head_calibrated,
+        ear_detection: st.ear_detection(),
+        conversation_awareness: st.conversation_awareness(),
+        personalized_volume: st.personalized_volume(),
+        one_bud_anc: st.one_bud_anc(),
+        allow_off: st.allow_off(),
+        mic_side: st.mic_side(),
+        press_speed: st.press_speed(),
+        hold_duration: st.hold_duration(),
+        adaptive_strength: st.adaptive_strength(),
+        tone_volume: st.tone_volume(),
+        stem_modes: st.stem_modes(),
+        hearing_aid_enrolled: st.hearing_aid_enrolled(),
+        hearing_aid_enabled: st.hearing_aid_enabled(),
+        media_assist_media: st.media_assist_media(),
+        media_assist_calls: st.media_assist_calls(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wair_core::device::DeviceState;
+
+    #[test]
+    fn live_snapshot_does_not_deadlock_with_default_spatial_state() {
+        let st = DeviceState::new(Capabilities::default(), Capabilities::default(), Default::default());
+        let spatial = Mutex::new((SpatialMode::Off, HeadPose::default(), false));
+        let live = live_from_state(&st, &spatial, None);
+        assert_eq!(live.spatial_mode, SpatialMode::Off);
+        assert_eq!(live.head_pose, None);
+        assert!(!live.head_calibrated);
     }
 }

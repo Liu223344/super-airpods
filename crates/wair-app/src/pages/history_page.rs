@@ -78,6 +78,12 @@ impl Timeline {
         true
     }
 
+    pub fn demo_detail(&mut self) {
+        self.zoom = FOLLOW_ZOOM;
+        self.focus = Some(33435);
+        self.cursor = Some(Reading { second: 33435, bpm: 87 });
+    }
+
     pub fn reset_chart(&mut self) {
         self.cursor = None;
         self.zoom = 0;

@@ -11,12 +11,15 @@ use crate::backend::{Conn, Live, MicView, MixerItem, MixerView, Pair, Prefs};
 use crate::i18n::{self, t, tf};
 use crate::ui::{self, Pal, blue, label, surface};
 use crate::{Page, State, command, switch};
+use wair_core::device::{HeadPose, SpatialMode};
 use wair_core::session::Session;
 use wair_audio::mixer::MixerState;
 use wair_audio::models::catalog::{self, MicOption};
 use wair_audio::pipeline::MicStatus;
 use wair_core::settings::{Capabilities, HeartOverlay, MAX_DUCK_PERCENT, MIN_DUCK_PERCENT, MicMode, MicSide, StemModes};
 
+mod audio_sources_page;
+pub use audio_sources_page::audio_sources;
 mod hotkeys_page;
 mod history_page;
 pub use history_page::{Timeline, history_page};
@@ -187,6 +190,40 @@ fn slider<S: 'static>(key: &str, a11y: &str, value: i32, range: Range, change: i
         .child(el().key(format!("{key}-knob")).size(KNOB, KNOB).radius(KNOB / 2.0).fill(Color::WHITE)
             .box_shadow(Shadow::core_animation(0.0, 1.5, 4.0, Color::BLACK.alpha(0.22))))
         .child(track("rest", 1.0 - share, ui::ink().alpha(0.1)))
+}
+
+/// Keep dragging local to this pair. Only commit the final position.
+pub fn adaptive_strength(address: u64, level: Option<u8>, p: &Pal) -> El {
+    let title = t("nc.strength");
+    let value = i32::from(level.unwrap_or(50));
+    let readout = level.map_or_else(|| "—".to_owned(), |v| format!("{v}%"));
+    let range = Range { min: 0, max: 100, step: 1 };
+    col().key("adaptive-audio").w_full().px(16.0).py(12.0).gap(6.0)
+        .child(el().w_full().h(1.0).fill(p.ink.alpha(0.09)))
+        .child(row().w_full().center_y()
+            .child(label(&title, 14.0, 600.0, ui::ink()).grow(1.0))
+            .child(row().size(56.0, 26.0).center().radius(13.0).fill(blue().alpha(0.14))
+                .child(label(&readout, 13.0, 650.0, blue()))))
+        .child(row().w_full().center_y().gap(12.0)
+            .child(icon(&ui::NC_TRANSPARENCY, 18.0).color(p.label2))
+            .child(slider("adaptive-strength", &title, value, range, move |s: &mut State, v, done| {
+            if s.snap.attached != Some(address) {
+                s.slide = None;
+                return;
+            }
+            let slide = Slide::Adaptive(address, v);
+            slide.patch(&mut s.snap);
+            s.slide = (!done).then_some(slide);
+            if done {
+                write("adaptive strength", move |session| {
+                    session.address() == address && session.set_adaptive_strength(v as u8).unwrap_or(false)
+                });
+            }
+        }).h(38.0))
+            .child(icon(&ui::NC_ANC, 18.0).color(p.label2)))
+        .child(row().w_full()
+            .child(label(&t("nc.moreSound"), 12.0, 500.0, p.label2).grow(1.0))
+            .child(label(&t("nc.lessSound"), 12.0, 500.0, p.label2)))
 }
 
 /// A slider row's value at its end, as the tone row shows it.
@@ -370,14 +407,132 @@ fn feature_row(live: &Live, f: Feature, cap: u32, title: &str, desc: &str) -> Op
 
 /// The feature switches; `max` picks the AirPods Max wording.
 pub fn features(live: &Live, max: bool, p: &Pal) -> Option<El> {
-    let rows: Vec<El> = FEATURES.iter()
-        .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc }))
-        .collect();
+    let mut rows = vec![spatial_audio_row(live, p)];
+    rows.extend(
+        FEATURES.iter()
+            .filter_map(|&(f, cap, title, desc, desc_max)| feature_row(live, f, cap, title, if max { desc_max.unwrap_or(desc) } else { desc })),
+    );
     group("features", Some("features.title"), rows, p)
 }
 
+fn pick_spatial_mode(s: &mut State, index: usize) {
+    let mode = match index {
+        1 => SpatialMode::Fixed,
+        2 => SpatialMode::HeadTracked,
+        _ => SpatialMode::Off,
+    };
+    edit(s, |l| {
+        l.spatial_mode = mode;
+        if mode != SpatialMode::HeadTracked {
+            l.head_pose = None;
+        }
+    });
+    command(move |c| c.set_spatial_mode(mode));
+}
+
+/// Spatial audio: Off, Fixed, or Head-tracked (follow laptop) with straight-posture calibration.
+fn spatial_audio_row(live: &Live, p: &Pal) -> El {
+    let selected = match live.spatial_mode {
+        SpatialMode::Off => 0,
+        SpatialMode::Fixed => 1,
+        SpatialMode::HeadTracked => 2,
+    };
+    let mut block = col()
+        .key("feature-spatial-audio")
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(10.0)
+        .child(texts(&t("spatial.title"), Some(&t("spatial.desc"))))
+        .child(segmented(
+            "spatial-mode",
+            &names(&["spatial.off", "spatial.fixed", "spatial.followLaptop"]),
+            Some(selected),
+            pick_spatial_mode,
+        ));
+
+    match live.spatial_mode {
+        SpatialMode::Off => {}
+        SpatialMode::Fixed => {
+            block = block.child(
+                text(t("spatial.fixedNote"))
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(p.label2)
+                    .wrap(),
+            );
+        }
+        SpatialMode::HeadTracked => {
+            let rel: Option<HeadPose> = live.head_pose.map(|raw| raw.relative_to(live.head_zero));
+            let (status_line, dot_x, dot_y, has_pose) = match rel {
+                Some(r) => {
+                    // Map yaw (-70..70) and pitch (-45..45) inside a 96x52 laptop-target pad.
+                    let x = ((r.yaw / 70.0).clamp(-1.0, 1.0) * 0.5 + 0.5) * 80.0 + 4.0;
+                    let y = ((-r.pitch / 45.0).clamp(-1.0, 1.0) * 0.5 + 0.5) * 36.0 + 4.0;
+                    (
+                        tf("spatial.poseReadout", &[
+                            ("yaw", &format!("{:+.0}", r.yaw)),
+                            ("pitch", &format!("{:+.0}", r.pitch)),
+                        ]),
+                        x,
+                        y,
+                        true,
+                    )
+                }
+                None => (t("spatial.waitingPose"), 44.0, 22.0, false),
+            };
+            let pad = col()
+                .key("spatial-pad")
+                .size(96.0, 52.0)
+                .radius(10.0)
+                .continuous_corners()
+                .fill(ui::ink().alpha(0.08))
+                .child(
+                    el().w_full().h(dot_y),
+                )
+                .child(
+                    row().w_full()
+                        .child(el().w(dot_x).h(8.0))
+                        .child(
+                            el().size(8.0, 8.0)
+                                .radius(4.0)
+                                .fill(if has_pose { blue() } else { ui::ink().alpha(0.35) }),
+                        ),
+                );
+            let cal_label = t(if live.head_calibrated { "spatial.recalibrate" } else { "spatial.calibrate" });
+            let cal_btn = row()
+                .key("spatial-calibrate")
+                .h(30.0)
+                .px(12.0)
+                .center()
+                .radius(15.0)
+                .continuous_corners()
+                .fill(blue().alpha(if has_pose { 0.14 } else { 0.08 }))
+                .opacity(if has_pose { 1.0 } else { 0.5 })
+                .disabled(!has_pose)
+                .role("button")
+                .label(cal_label.clone())
+                .on_press(|_: &mut State| command(|c| c.calibrate_head_pose()))
+                .child(label(&cal_label, 12.5, 600.0, blue()).max_lines(1));
+
+            let info = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(text(status_line).font(TextStyle::new(12.5, 560.0)).color(ui::ink().alpha(0.86)).wrap())
+                .child(text(t("spatial.followNote")).font(TextStyle::new(11.5, 500.0)).color(p.label2).wrap())
+                .child(row().gap(8.0).center_y().child(cal_btn));
+
+            block = block.child(row().w_full().gap(12.0).center_y().child(pad).child(info));
+        }
+    }
+    block
+}
+
 /// Heart rate (AirPods Pro 3): the switch, then the reading (or the wait for one) and the note.
-fn heart_rate_rows(live: &Live) -> Vec<El> {
+fn heart_rate_rows(live: &Live, preference: wair_core::device::HeartEar) -> Vec<El> {
+    use wair_core::device::HeartEar::{Auto, Left, Right};
+    use wair_core::device::HeartRateStatus::{Paused, NoReading};
+    const EARS: [wair_core::device::HeartEar; 3] = [Auto, Left, Right];
     if !live.caps.has(Capabilities::HEART_RATE) {
         return Vec::new();
     }
@@ -395,13 +550,34 @@ fn heart_rate_rows(live: &Live) -> Vec<El> {
                 .role("text").label(tf("hr.a11y", &[("bpm", &bpm.to_string())]))
                 .child(label(&bpm.to_string(), 28.0, 650.0, ui::ink()))
                 .child(label(&t("hr.unit"), 13.0, 600.0, ui::ink().alpha(0.6)).pb(5.0)),
-            None => label(&t("hr.waiting"), 14.0, 500.0, ui::ink().alpha(0.6)),
+            None => label(&t(match live.heart_status { Paused => "hr.paused", NoReading => "hr.backoff", _ => "hr.waiting" }), 14.0, 500.0, ui::ink().alpha(0.6)),
         };
         let heart = icon(&ui::HEART, 18.0).color(Color::srgb_u8(0xFF, 0x37, 0x5F));
         rows.push(col().key("heart-rate-reading").w_full().px(16.0).pt(2.0).pb(12.0).gap(8.0)
             .child(row().gap(10.0).center_y().child(heart).child(reading))
+            .child(label(&t(match (live.heart_rate, live.heart_inferred) {
+                (Some(_), Some(Left)) => "hr.fromLeft",
+                (Some(_), Some(Right)) => "hr.fromRight",
+                (Some(_), _) => "hr.unconfirmed",
+                _ if live.heart_status == Paused => "hr.resume",
+                _ if live.heart_status == NoReading => "hr.retryHint",
+                _ => "hr.awaitingSource",
+            }), 12.5, 550.0, ui::ink().alpha(0.7)).wrap())
             .child(label(&t("hr.note"), 12.0, 500.0, ui::ink().alpha(0.5)).wrap()));
     }
+    let suggested = if preference == Auto { live.heart_suggestion } else { Some(preference) };
+    let title = t(match suggested {
+        Some(Left) => "hr.preferLeft",
+        Some(Right) => "hr.preferRight",
+        _ => "hr.preference",
+    });
+    rows.push(choice_row("heart-ear", &title, &t("hr.earHint"),
+        &names(&["mic.automatic", "battery.leftBud", "battery.rightBud"]),
+        EARS.iter().position(|e| *e == preference), |s, i| {
+            let ear = EARS[i];
+            s.snap.prefs.heart_ear = ear;
+            command(move |c| c.set_heart_preference(ear));
+        }));
     rows
 }
 
@@ -600,6 +776,7 @@ fn check(on: bool) -> El {
 /// stored only when let go.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
+    Adaptive(u64, i32),
     /// A pair's "Lower media to".
     Duck(u64, i32),
     /// A mixer endpoint's volume.
@@ -611,6 +788,13 @@ pub enum Slide {
 impl Slide {
     pub fn patch(&self, snap: &mut crate::backend::Snapshot) {
         match self {
+            Slide::Adaptive(address, v) => {
+                if snap.attached == Some(*address) {
+                    if let Some(live) = snap.live.as_mut() {
+                        live.adaptive_strength = Some(*v as u8);
+                    }
+                }
+            }
             Slide::Duck(address, v) => {
                 if let Some(d) = snap.pairs.iter_mut().find(|d| d.address == *address) {
                     d.duck_percent = *v;
@@ -752,11 +936,12 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
         audio.push(nav_row("to-mic-modes", &t("mic.modes"), Some(&t("mic.modesDesc")), Page::MicModes));
     }
     audio.push(nav_row("to-mixer", &t("mixer.title"), Some(&t("mixer.desc")), Page::Mixer));
+    audio.push(nav_row("to-audio-sources", &t("sources.title"), Some(&t("sources.desc")), Page::AudioSources));
 
     let mut heart = Vec::new();
     let supported = !limited && (pair.is_some_and(|d| d.model.capabilities.has(Capabilities::HEART_RATE))
         || live.is_some_and(|l| l.caps.has(Capabilities::HEART_RATE)));
-    if supported && let Some(live) = live { heart.extend(heart_rate_rows(live)); }
+    if supported && let Some(live) = live { heart.extend(heart_rate_rows(live, s.snap.prefs.heart_ear)); }
     heart.push(nav_row("history-link", &t("history.title"), Some(&t("history.link")), Page::History));
     if supported { heart.extend(heart_overlay_rows(&prefs.heart_overlay)); }
     let detail = if supported { t("settings.heartHint") } else { t("history.title") };
@@ -793,7 +978,7 @@ pub fn windows(s: &State, pair: Option<&Pair>, live: Option<&Live>, p: &Pal) -> 
     ];
     out = out.child(section(s, "connection", &t("settings.connection"), &t("settings.connectionHint"), &ui::POWER, connection, p))
         .child(section(s, "appearance", &t("settings.appearance"), &t("settings.appearanceHint"), &ui::MIXER, appearance, p))
-        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service), p));
+        .child(section(s, "updates", &t("update.title"), &service.update_text(), &ui::DOWNLOAD, service::update_rows(service, s.spinner_time), p));
     vec![out.child(uninstall_row(s.uninstall, service.update_busy() || s.timeline.busy(), p))]
 }
 

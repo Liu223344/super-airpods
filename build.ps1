@@ -1,11 +1,11 @@
-# Builds the native DLLs, the app and the service (Cargo), and packs them into dist\wair-pods-Setup.exe.
+# Builds the native DLLs, the app and the service (Cargo), and packs them into dist\super-airpods.exe.
 param(
     [switch]$SkipNative # never build the native DLLs (use .build\native\bin as is)
 )
 $ErrorActionPreference = 'Stop'
 
 # The product version: app, service and installer. Cargo.toml's [workspace.package] version must match it.
-$Version = '0.5.7'
+$Version = '0.6.0'
 
 $root = $PSScriptRoot
 $build = Join-Path $root '.build'
@@ -64,7 +64,7 @@ $cargo = if ($cargo) { $cargo.Source } else { Join-Path $env:USERPROFILE '.cargo
 if (-not (Test-Path $cargo)) {
     throw 'cargo not found (install Rust from https://rustup.rs)'
 }
-& $cargo build --release --locked -p wair-app -p wair-service --manifest-path (Join-Path $root 'Cargo.toml')
+& $cargo build --release --locked -p wair-app -p wair-service -p wair-cli --manifest-path (Join-Path $root 'Cargo.toml')
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build failed ($LASTEXITCODE)"
 }
@@ -77,7 +77,7 @@ if (Test-Path $publish) {
 }
 New-Item -ItemType Directory (Join-Path $publish 'models') | Out-Null
 
-foreach ($exe in 'wair-pods.exe', 'wair-service.exe') {
+foreach ($exe in 'wair-pods.exe', 'wair-service.exe', 'wair-cli.exe') {
     $path = Join-Path $release $exe
     # build.rs embeds the icon and version only when it finds the Windows SDK's rc.exe; a release must have them.
     $productVersion = (Get-Item $path).VersionInfo.ProductVersion
@@ -120,5 +120,7 @@ if (-not $iscc) {
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed ($LASTEXITCODE)"
 }
-$setup = Get-Item (Join-Path $root 'dist\wair-pods-Setup.exe')
+$setup = Get-Item (Join-Path $root 'dist\super-airpods.exe')
+# Clients through 0.5.8 require this exact asset name and URL.
+Copy-Item -LiteralPath $setup.FullName -Destination (Join-Path $root 'dist\wair-pods-Setup.exe') -Force
 Write-Host "Built $($setup.FullName) ($($setup.Length) bytes)"
