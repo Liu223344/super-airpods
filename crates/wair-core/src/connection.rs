@@ -599,7 +599,7 @@ impl Worker {
                             self.set_idle(d.address, IdleReason::None, "service running");
                         }
                     }
-                    self.attach_other_up(0);
+                    self.on_link(None);
                 }
                 self.emit(ManagerEvent::DevicesChanged);
             }
@@ -695,13 +695,27 @@ impl Worker {
             }
             return;
         }
+        // Startup and service recovery have no link-up event to identify the active
+        // pair. Prefer the current Windows output when multiple links are already up.
+        let Some(candidate) = address else {
+            let devices = self.platform().devices();
+            let mut candidates = devices.iter().filter(|d| d.up && self.can_auto_attach(d.address));
+            if candidates.clone().nth(1).is_some()
+                && let Some(d) = candidates.find(|d| self.platform().is_default_output(d.address) == Some(true))
+            {
+                // Keep the retry series for this pair instead of attaching a different one.
+                self.attach(d.address, "startup default output", false);
+            } else {
+                self.attach_other_up(0);
+            }
+            return;
+        };
         let last = self.profile().last_used().unwrap_or(0);
-        if self.can_auto_attach(last) && self.attach(last, if address.is_none() { "startup last-used" } else { "link-up last-used" }, false) {
+        if self.can_auto_attach(last) && self.attach(last, "link-up last-used", false) {
             return;
         }
-        let candidate = address.or_else(|| self.platform().devices().into_iter().find(|d| d.up).map(|d| d.address)).unwrap_or(0);
         if candidate != last && self.can_auto_attach(candidate) {
-            self.attach(candidate, if address.is_none() { "startup first-up" } else { "link-up" }, false);
+            self.attach(candidate, "link-up", false);
         } else {
             log::info!("link decision: nothing more to attach");
         }

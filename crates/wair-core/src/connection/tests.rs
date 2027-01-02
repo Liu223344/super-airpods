@@ -779,3 +779,36 @@ fn hd_voice_turns_windows_hands_free_off() {
     assert!(rig.seen().contains(&Seen::HdVoice(PRO, true)));
     assert!(rig.profile.host_settings(PRO).hd_voice);
 }
+
+#[test]
+fn max_default_output_wins_at_startup_and_service_recovery_without_a_case_event() {
+    for ready in [true, false] {
+        let rig = Rig::with_control(ready, |w, p| {
+            w.add(PRO, true, PRO_PID);
+            w.add(OTHER, true, 0x201F);
+            w.w().default_output = Some(OTHER);
+            p.set_last_used(PRO).unwrap();
+        });
+        if !ready { rig.manager.set_control_ready(true); }
+        eventually("control opened", || rig.attached().is_some());
+        assert_eq!(rig.attached(), Some(OTHER));
+        assert_eq!(rig.windows.opened(PRO), 0);
+        assert!(rig.windows.w().disconnects.is_empty());
+    }
+}
+
+#[test]
+fn max_control_retry_does_not_switch_to_an_idle_pair_or_disconnect_windows() {
+    let rig = Rig::start(|w, p| {
+        w.add(PRO, true, PRO_PID);
+        w.add(OTHER, true, 0x200A);
+        w.w().default_output = Some(OTHER);
+        w.queue(OTHER, [Err(121), Err(170)]);
+        p.set_last_used(PRO).unwrap();
+    });
+    rig.wait_attached(OTHER);
+    assert_eq!(rig.windows.opened(OTHER), 3);
+    assert_eq!(rig.windows.opened(PRO), 0);
+    assert!(rig.windows.w().disconnects.is_empty());
+    assert!(rig.windows.w().device_disconnects.is_empty());
+}
